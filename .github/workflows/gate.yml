@@ -68,12 +68,27 @@ jobs:
           path: ${{ runner.temp }}/gate
           if-no-files-found: error
 
+  # It always starts, so the check a merge waits for is never left skipped, which GitHub takes as passing.
   gate:
     needs: macos
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A run that was cancelled, or a gate on macOS that never ran, has no verdict to give, so the gate refuses.
+      - name: the gate on macOS ran
+        if: ${{ always() }}
+        env:
+          CANCELLED: ${{ cancelled() }}
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          if [[ "${CANCELLED}" == true || "${MACOS}" == cancelled || "${MACOS}" == skipped ]]
+          then
+            echo "gate: macOS: the run was cancelled, or the gate on macOS never ran (${MACOS}): there is no verdict" \
+              | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+
       # The pull request's own head, and not GitHub's merge of it into main, so that kit as built here names a commit
       # of the pull request. The whole history comes with it, for the step below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -190,7 +205,7 @@ jobs:
       # The gate holds only where macOS's held too, and its results are kept here, so that Codecov and bin/landed find
       # both systems' profiles. It comes after the results are kept, so that what Linux's gate made is kept either way.
       - name: the gate on macOS held
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         env:
           MACOS: ${{ needs.macos.result }}
         run: |
