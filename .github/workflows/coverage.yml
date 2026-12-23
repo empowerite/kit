@@ -30,12 +30,13 @@ jobs:
           set -o pipefail
           bin/landed --commit="${GITHUB_SHA}" --into=gate-results | tee -a "${GITHUB_STEP_SUMMARY}"
 
-      # As in gate.yml: the repository's own upload token, the one profile, and one version of Codecov's program.
+      # As in gate.yml: the repository's own upload token, the profiles of Linux's gate and of macOS's, and one
+      # version of Codecov's program.
       - name: codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: gate-results/cover.out
+          files: gate-results/cover.out,gate-results/macos/cover.out
           disable_search: true
           fail_ci_if_error: true
           version: v11.3.2
