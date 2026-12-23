@@ -49,9 +49,24 @@ jobs:
           restore-keys: |
             go-build-macos-${{ hashFiles('go.mod') }}-
 
+      # As on Linux, the tools kit.lock pins, where kit's cache is on macOS.
+      - name: tools
+        id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/Library/Caches/kit/tools
+          key: kit-tools-macos-${{ hashFiles('kit.lock') }}
+
       - name: gate
         id: gate
         run: bin/gate --keep="${RUNNER_TEMP}/gate"
+
+      - name: save the tools
+        if: ${{ !cancelled() && steps.gate.conclusion != 'skipped' && steps.tools.outputs.cache-hit != 'true' && hashFiles('kit.lock') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/Library/Caches/kit/tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
 
       - name: save the cache
         if: ${{ !cancelled() && steps.gate.conclusion != 'skipped' && steps.cache.outputs.cache-hit != 'true' }}
