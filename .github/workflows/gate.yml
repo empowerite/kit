@@ -77,17 +77,13 @@ jobs:
     steps:
       # A run that was cancelled, or a gate on macOS that never ran, has no verdict to give, so the gate refuses.
       - name: the gate on macOS ran
-        if: ${{ always() }}
+        if: ${{ cancelled() || needs.macos.result == 'cancelled' || needs.macos.result == 'skipped' }}
         env:
-          CANCELLED: ${{ cancelled() }}
           MACOS: ${{ needs.macos.result }}
         run: |
-          if [[ "${CANCELLED}" == true || "${MACOS}" == cancelled || "${MACOS}" == skipped ]]
-          then
-            echo "gate: macOS: the run was cancelled, or the gate on macOS never ran (${MACOS}): there is no verdict" \
-              | tee -a "${GITHUB_STEP_SUMMARY}"
-            exit 1
-          fi
+          echo "gate: macOS: the run was cancelled, or the gate on macOS never ran (${MACOS}): there is no verdict" \
+            | tee -a "${GITHUB_STEP_SUMMARY}"
+          exit 1
 
       # The pull request's own head, and not GitHub's merge of it into main, so that kit as built here names a commit
       # of the pull request. The whole history comes with it, for the step below.
