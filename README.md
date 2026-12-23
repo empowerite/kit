@@ -1,7 +1,8 @@
 # kit
 
-[![codecov](https://codecov.io/github/empowerite/kit/graph/badge.svg?token=47Z2CJNCLZ)](https://codecov.io/github/empowerite/kit)
 [![build](https://github.com/empowerite/kit/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/empowerite/kit/actions/workflows/build.yml)
+
+[![codecov](https://codecov.io/gh/empowerite/kit/graphs/sunburst.svg?token=47Z2CJNCLZ)](https://codecov.io/gh/empowerite/kit)
 
 What kit is for, and the principles it holds, are in the [charter](docs/charter.md).
 
