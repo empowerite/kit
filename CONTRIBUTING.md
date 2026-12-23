@@ -54,7 +54,8 @@ are taken with git and `gh`: kit does not run them.
 - an import goes the wrong way through the layers of the design, or a package is in no layer
 - a package that is no adapter imports what starts a process, opens a connection, or touches a file
 - a test imports what starts a process or opens a connection, unless its file begins `//go:build nightly`
-- a file is in only some builds, or a `go.mod` stands below the root
+- a file is in only some builds, but an adapter's file for one system, named `_darwin.go` or `_linux.go`, or a
+  `go.mod` stands below the root
 
 The rule on imports sees what a file imports, and not what it calls: a test may import `os` for its files, and
 nothing but a review can see a call of `os.StartProcess`.
@@ -66,12 +67,18 @@ The gate builds kit from the tree it judges, and has it fetch the tools kit.lock
 which trusts the checkout for that run alone: to run the gate is the person's own act. CI keeps kit's cache of tools
 between runs while kit.lock is the same.
 
-CI runs the gate on every pull request, and not on `main`. A pull request is up to date with `main` before it
+A gate judges the statements of its own system's build. A desk's gate judges macOS's, or Linux's, and CI runs the
+gate on both, so a file that only one system builds, such as the adapter that asks macOS for Touch ID, is judged on
+that system.
+
+CI runs the gate on every pull request, on Linux and on macOS, and not on `main`. The check named `gate` holds only
+where both held. A pull request is up to date with `main` before it
 merges, and the merge squashes, so the tree that lands is the tree the gate judged. A pull request's runs go one at
 a time, and none is ended for a newer push: each starts from Go's build cache as the last one left it. Each run
 keeps, as artifacts of the run:
 
-- the gate's verdict, whether it held or refused, and with it `go test`'s events and its coverage profile
+- the gate's verdict, whether it held or refused, and with it `go test`'s events and its coverage profile, for
+  Linux and, under `macos/`, for macOS
 - kit, as `bin/build` builds it for macOS and Linux, where the gate held
 
 `bin/forge` checks that GitHub holds what the gate leans on, and CI runs it with the gate. Nothing judges `main`
@@ -87,13 +94,14 @@ When a pull request lands, two runs follow on `main`, and neither runs a test:
 - `build` checks that the commit holds the very tree the gate judged, and built, in a run of the gate that held.
   `bin/landed` makes the check, and refuses a commit of which that is not so. The build badge in the README is this
   run's, so it speaks of `main`.
-- `coverage` gives Codecov the gate's profile under the commit that landed.
+- `coverage` gives Codecov the gate's profiles, Linux's and macOS's, under the commit that landed.
 
 Codecov is told what the gate measured, and judges nothing:
 
-- A job beside the gate gives it the coverage profile of a pull request's head, with the repository's own upload
-  token, the secret `CODECOV_TOKEN`. No rule asks for that job, so Codecov being down holds no merge.
-- For `main`, the run `coverage` gives it the same profile, from what `bin/landed` fetched. Codecov being down
+- A job beside the gate gives it the coverage profiles of a pull request's head, Linux's and macOS's, with the
+  repository's own upload token, the secret `CODECOV_TOKEN`. No rule asks for that job, so Codecov being down holds
+  no merge.
+- For `main`, the run `coverage` gives it the same profiles, from what `bin/landed` fetched. Codecov being down
   fails that run, and not `build`.
 - It puts no status on a commit and writes no comment on a pull request (`codecov.yml`).
 

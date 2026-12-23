@@ -1,7 +1,10 @@
-# gate.yml - bin/gate on every pull request, with what it made, and kit as built, attached to the run
+# gate.yml - bin/gate on every pull request, on Linux and on macOS, with what it made, and kit as built, attached to
+# the run
 #
 # There is no run on main. A pull request is up to date with main before it merges, and the merge squashes, so the
-# tree that lands on main is the tree this run judged. A second job tells Codecov what the gate measured.
+# tree that lands on main is the tree this run judged. Each system's gate judges the statements of its own build, so a
+# file of an adapter's that only macOS builds, such as its Touch ID, is judged on macOS. The job gate, the check a merge
+# waits for, holds only where both held. A last job tells Codecov what the gate measured.
 name: gate
 
 on:
@@ -18,10 +21,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # bin/gate on macOS, from the same head. The job gate waits for it, and keeps what it made beside its own.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Go's build cache is elsewhere on macOS, so its place is asked of Go.
+      - name: where Go keeps its build cache
+        id: where
+        run: echo "cache=$(go env GOCACHE)" >> "${GITHUB_OUTPUT}"
+
+      - name: cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ steps.where.outputs.cache }}
+          key: go-build-macos-${{ hashFiles('go.mod') }}-${{ github.event.pull_request.head.sha }}
+          restore-keys: |
+            go-build-macos-${{ hashFiles('go.mod') }}-
+
+      - name: gate
+        id: gate
+        run: bin/gate --keep="${RUNNER_TEMP}/gate"
+
+      - name: save the cache
+        if: ${{ !cancelled() && steps.gate.conclusion != 'skipped' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ steps.where.outputs.cache }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: results
+        if: ${{ !cancelled() && steps.gate.conclusion != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: gate-macos-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/gate
+          if-no-files-found: error
+
+  # It always starts, so the check a merge waits for is never left skipped, which GitHub takes as passing.
   gate:
+    needs: macos
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A run that was cancelled, or a gate on macOS that never ran, has no verdict to give, so the gate refuses.
+      - name: the gate on macOS ran
+        if: ${{ cancelled() || needs.macos.result == 'cancelled' || needs.macos.result == 'skipped' }}
+        env:
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          echo "gate: macOS: the run was cancelled, or the gate on macOS never ran (${MACOS}): there is no verdict" \
+            | tee -a "${GITHUB_STEP_SUMMARY}"
+          exit 1
+
       # The pull request's own head, and not GitHub's merge of it into main, so that kit as built here names a commit
       # of the pull request. The whole history comes with it, for the step below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -76,6 +139,15 @@ jobs:
         id: build
         run: bin/build --into="${RUNNER_TEMP}/kit"
 
+      # What macOS's gate made, kept under macos/ beside Linux's. A macOS gate that ran always keeps a verdict.
+      - name: macOS's results
+        if: ${{ !cancelled() && needs.macos.result != 'skipped' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: gate-macos-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/gate/macos
+
       # What the gate leans on at GitHub: the rules on main. To read them is enough, and the job's token can. Its
       # verdict is kept with the gate's.
       - name: forge
@@ -110,6 +182,12 @@ jobs:
             cat "${RUNNER_TEMP}/gate/verdict.txt"
             echo '```'
             echo
+            echo '### The gate on macOS'
+            echo
+            echo '```text'
+            cat "${RUNNER_TEMP}/gate/macos/verdict.txt" 2>/dev/null || echo "macOS's gate kept no verdict"
+            echo '```'
+            echo
             echo '### What the gate leans on at GitHub'
             echo
             echo '```text'
@@ -136,9 +214,29 @@ jobs:
           path: ${{ runner.temp }}/gate
           if-no-files-found: error
 
+      # The gate holds only where macOS's held too, and its results are kept here, so that Codecov and bin/landed find
+      # both systems' profiles. It comes after the results are kept, so that what Linux's gate made is kept either way.
+      - name: the gate on macOS held
+        if: ${{ always() }}
+        env:
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          if [[ "${MACOS}" != success ]]
+          then
+            echo "gate: macOS: the gate on macOS did not hold (${MACOS}): its verdict is above" \
+              | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+          if [[ ! -s "${RUNNER_TEMP}/gate/macos/cover.out" ]]
+          then
+            echo "gate: macOS: the gate on macOS held, and its results did not reach this job" \
+              | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+
       # kit for linux and darwin, on amd64 and arm64, of a change the gate held.
       - name: executables
-        if: ${{ !cancelled() && steps.build.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && needs.macos.result == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: kit-${{ github.event.pull_request.head.sha }}
@@ -180,7 +278,7 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: gate-results/cover.out
+          files: ${{ hashFiles('gate-results/macos/cover.out') != '' && 'gate-results/cover.out,gate-results/macos/cover.out' || 'gate-results/cover.out' }}
           disable_search: true
           fail_ci_if_error: true
           version: v11.3.2
