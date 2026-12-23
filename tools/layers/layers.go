@@ -83,6 +83,10 @@ var (
 		"ppc64le", "riscv64", "s390x", "wasm"}
 )
 
+// judged holds what may hold an adapter's file to one system: the systems kit is built for, on each of which a gate
+// runs, and judges the statements of that system's own build. Nothing else may hold a file to only some builds.
+var judged = []string{"its name ends _darwin", "its name ends _linux"}
+
 // Read gives every Go file under fsys, but those under testdata, and under worktrees, vendor, or .git at the root. A
 // go.mod below the root is an error: kit is one module, and go test ./... would leave such a directory out.
 func Read(fsys fs.FS) ([]File, error) {
@@ -161,10 +165,11 @@ func Check(module string, files []File) []Violation {
 		if file.Unformatted {
 			refuse("", "gofmt would change it: run gofmt -w "+file.Path)
 		}
-		if file.Constraint != "" {
-			refuse("", "only some builds hold this file ("+file.Constraint+"), so the gate cannot say its statements are run")
-		}
 		adapter := strings.HasPrefix(dir, "internal/adapters/") && dir != fake
+		if file.Constraint != "" && !(adapter && slices.Contains(judged, file.Constraint)) {
+			refuse("", "only some builds hold this file ("+file.Constraint+"), so the gate cannot say its statements are run:"+
+				" only an adapter holds a file of one system, named _darwin.go or _linux.go")
+		}
 		outer := adapter || dir == "cmd/kit" || strings.HasPrefix(dir, "tools/")
 		for _, imported := range file.Imports {
 			kits, of := strings.CutPrefix(imported, module+"/")

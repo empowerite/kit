@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	goos "os"
 	"strings"
 	"testing"
 
@@ -61,9 +62,82 @@ func TestPresenceRefusesWithNoTerminal(t *testing.T) {
 	}
 }
 
-func TestNewPresenceOpensTheMachinesTerminal(t *testing.T) {
-	// Whether the test has a terminal depends on where it runs; either way it is the machine's own that is opened.
-	if tty, err := NewPresence().open(); err == nil {
+// machine is a proof of the machine's owner of the test's making: whether it can ask, and what it answers.
+type machine struct {
+	can    bool
+	proved bool
+	why    string
+	err    error
+	asked  string
+}
+
+func (m *machine) Can() bool { return m.can }
+func (m *machine) Ask(reason string) (bool, string, error) {
+	m.asked = reason
+	return m.proved, m.why, m.err
+}
+
+func TestPresenceTakesTheMachinesProofOfItsOwner(t *testing.T) {
+	tty, open := at("")
+	owner := &machine{can: true, proved: true}
+	reason := "approve kit trust, plan 0d065e578f6a"
+	proof, err := Presence{open: open, owner: owner}.Prove(context.Background(), reason, hash)
+	if err != nil || proof != (ports.Proof{Kind: "owner"}) {
+		t.Errorf("Prove = %+v, %v; want the owner's proof, not weaker", proof, err)
+	}
+	if owner.asked != reason {
+		t.Errorf("the machine was asked %q; want the reason, which names the plan", owner.asked)
+	}
+	if said := tty.String(); !strings.Contains(said, "approve kit trust") || !strings.Contains(said, "Touch ID") ||
+		strings.Contains(said, "Type ") || !tty.closed {
+		t.Errorf("the terminal was told %q, and closed %v", said, tty.closed)
+	}
+}
+
+func TestPresenceRefusesWhatTheMachineDoesNotProve(t *testing.T) {
+	for _, owner := range []*machine{
+		{can: true, why: "Canceled by user."},
+		{can: true, err: errors.New("no framework")},
+	} {
+		_, open := at("0d065e\n")
+		_, err := Presence{open: open, owner: owner}.Prove(context.Background(), "approve", hash)
+		if err == nil || !strings.HasPrefix(err.Error(), "presence: ") {
+			t.Errorf("Prove with %+v gave %v; want a refusal, and no typed answer taken in its place", owner, err)
+		}
+	}
+}
+
+func TestPresenceIsTypedWhereTheMachineCannotAsk(t *testing.T) {
+	_, open := at("0d065e\n")
+	owner := &machine{}
+	proof, err := Presence{open: open, owner: owner}.Prove(context.Background(), "approve", hash)
+	if err != nil || proof != (ports.Proof{Kind: "typed", Weaker: true}) || owner.asked != "" {
+		t.Errorf("Prove = %+v, %v, and the machine was asked %q; want a typed proof alone", proof, err, owner.asked)
+	}
+}
+
+func TestPresenceDoesNotAskTheMachineWithNoTerminal(t *testing.T) {
+	open := func() (io.ReadWriteCloser, error) { return nil, errors.New("device not configured") }
+	owner := &machine{can: true, proved: true}
+	if _, err := (Presence{open: open, owner: owner}).Prove(context.Background(), "approve", hash); err == nil ||
+		owner.asked != "" {
+		t.Errorf("Prove with no terminal gave %v, and asked the machine %q; an agent's shell must not reach it", err,
+			owner.asked)
+	}
+}
+
+func TestNewPresenceIsTheMachinesTerminalAndOwner(t *testing.T) {
+	p := NewPresence()
+	if p.owner != machineOwner() {
+		t.Errorf("NewPresence's owner is %+v; want the machine's, %+v", p.owner, machineOwner())
+	}
+	// Whether the test has a terminal depends on where it runs: what it may assert is that the machine's own is what
+	// opens, and that where there is none, the error is the system's.
+	tty, err := machineTerminal()
+	switch {
+	case err == nil:
 		tty.Close()
+	case !errors.Is(err, goos.ErrNotExist) && !strings.Contains(err.Error(), "/dev/tty"):
+		t.Errorf("machineTerminal() = %v; want /dev/tty opened, or the system's error for it", err)
 	}
 }
