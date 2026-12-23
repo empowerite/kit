@@ -189,10 +189,10 @@ func TestCheck(t *testing.T) {
 		{"gofmt would change a file",
 			File{Path: "internal/plan/plan.go", Unformatted: true},
 			[]Violation{{"internal/plan/plan.go", "", "gofmt would change it: run gofmt -w internal/plan/plan.go"}}},
-		{"a file is in only some builds",
-			File{Path: "internal/plan/plan_windows.go", Constraint: "its name ends _windows"},
-			[]Violation{{"internal/plan/plan_windows.go", "",
-				"only some builds hold this file (its name ends _windows), so the gate cannot say its statements are run"}}},
+		passes("an adapter holds a file for macOS, and its test", File{Path: "internal/adapters/os/presence_darwin.go",
+			Constraint: "its name ends _darwin"}),
+		passes("an adapter holds a test for Linux", File{Path: "internal/adapters/os/presence_linux_test.go", Test: true,
+			Constraint: "its name ends _linux"}),
 		passes("an adapter starts a process and opens a connection",
 			File{Path: "internal/adapters/git/git.go", Imports: []string{"os", "os/exec", "net/http", "syscall", "path/filepath"}}),
 		passes("the command touches a file",
@@ -227,6 +227,24 @@ func TestCheck(t *testing.T) {
 	cases = append(cases,
 		refused("a test reaches the network", "internal/plan/plan_test.go", true, "net/http/httptest", network),
 		refused("a test reaches the network", "internal/plan/plan_test.go", true, "net/http/cgi", network))
+	// Only an adapter's file holds a file to one system, by its name alone, and only for a system a gate runs on.
+	for _, file := range []File{
+		{Path: "internal/plan/plan_windows.go", Constraint: "its name ends _windows"},
+		{Path: "internal/plan/plan_darwin.go", Constraint: "its name ends _darwin"},
+		{Path: "internal/adapters/fake/fake_linux.go", Constraint: "its name ends _linux"},
+		{Path: "internal/adapters/os/os_windows.go", Constraint: "its name ends _windows"},
+		{Path: "internal/adapters/os/os_arm64.go", Constraint: "its name ends _arm64"},
+		{Path: "internal/adapters/os/mac.go", Constraint: "//go:build darwin"},
+		{Path: "cmd/kit/main_darwin.go", Constraint: "its name ends _darwin"},
+	} {
+		cases = append(cases, struct {
+			name string
+			file File
+			want []Violation
+		}{"a file is in only some builds", file, []Violation{{file.Path, "", "only some builds hold this file (" +
+			file.Constraint + "), so the gate cannot say its statements are run: only an adapter holds a file of one" +
+			" system, named _darwin.go or _linux.go"}}})
+	}
 	for _, c := range cases {
 		if got := Check(module, []File{c.file}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: Check(%+v) = %q; want %q", c.name, c.file, got, c.want)
