@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
 	"github.com/empowerite/kit/internal/plan"
@@ -77,6 +78,53 @@ func TestFetchMakesAgainAPartLeftByAStoppedFetch(t *testing.T) {
 	hydrate(t, d)
 }
 
+func TestFetchTakesOutOnlyThePartsOfFetchesThatStopped(t *testing.T) {
+	d := pinned(t)
+	dir := strings.TrimSuffix(program(t, d), "/shellcheck")
+	files := d.Files.(*fake.Files)
+	files.Now = now.Add(-2 * time.Hour)
+	files.Write("/cache/kit/tools/0000.part-old/x", []byte("half"), 0o555)
+	files.Now = now.Add(-time.Minute)
+	files.Write(dir+".part-live/shellcheck", []byte("half"), 0o555)
+	files.Write("/cache/kit/tools/other/x", []byte("whole"), 0o555)
+	hydrate(t, d)
+	for path, want := range map[string]bool{"/cache/kit/tools/0000.part-old": false, dir + ".part-live/shellcheck": true,
+		"/cache/kit/tools/other/x": true, program(t, d): true} {
+		if _, err := files.Stat(path); (err == nil) != want {
+			t.Errorf("after the fetch, %s is there: %v; want %v", path, err == nil, want)
+		}
+	}
+}
+
+// racing is a machine's files where another fetch of the same tool names the folder just before this one does.
+type racing struct {
+	*fake.Files
+	dir string
+}
+
+func (r racing) Rename(from, to string) error {
+	if to == r.dir {
+		r.Files.Write(to+"/shellcheck", []byte("from the other fetch"), 0o555)
+	}
+	return r.Files.Rename(from, to)
+}
+
+func TestTwoFetchesAtOnceKeepTheFolderTheFirstNamed(t *testing.T) {
+	d := pinned(t)
+	dir := strings.TrimSuffix(program(t, d), "/shellcheck")
+	files := d.Files.(*fake.Files)
+	d.Files = racing{files, dir}
+	hydrate(t, d)
+	if got, _ := files.Read(program(t, d)); string(got) != "from the other fetch" {
+		t.Errorf("the cache holds %q; want the folder the other fetch named", got)
+	}
+	for _, p := range files.Paths() {
+		if strings.Contains(p, ".part") {
+			t.Errorf("the fetch that came second left %s behind", p)
+		}
+	}
+}
+
 func TestFetchPlacesKitInKitsFolderAndLinksToIt(t *testing.T) {
 	d := pinned(t)
 	hydrate(t, d)
@@ -104,7 +152,7 @@ func TestALinkStillLeadsToKitOnceTheCacheIsCleared(t *testing.T) {
 	d := pinned(t)
 	hydrate(t, d)
 	dir := strings.TrimSuffix(program(t, d), "/shellcheck")
-	d.Files.Chmod(program(t, d), 0o644)
+	d.Files.(*fake.Files).Chmod(program(t, d), 0o644)
 	d.Files.Remove(program(t, d))
 	d.Files.Remove(dir)
 	if got, _ := d.Files.Read("/r/.kit/bin/shellcheck"); string(got) != "kit itself" {
@@ -201,15 +249,24 @@ func TestFetchSaysWhatStandsInItsWay(t *testing.T) {
 		t.Errorf("Fetch with kit unreadable gave %v", err)
 	}
 	delete(d.Files.(*fake.Files).Fail, "read /usr/bin/kit")
-	for _, act := range []string{"write", "rename", "remove"} {
+	for _, act := range []string{"write", "rename", "remove", "list", "stat"} {
 		e := pinned(t)
 		dir := strings.TrimSuffix(program(t, e), "/shellcheck")
 		e.Files.Write(dir+".part/shellcheck", []byte("half"), 0o644)
-		target := map[string]string{"write": dir + ".part/shellcheck", "rename": dir + ".part", "remove": dir + ".part/shellcheck"}[act]
+		target := map[string]string{"write": dir + ".part-*", "rename": dir + ".part-*", "remove": dir + ".part/shellcheck",
+			"list": "/cache/kit/tools", "stat": dir + ".part"}[act]
 		e.Files.(*fake.Files).Fail[act+" "+target] = errors.New("broken")
 		p, _ := Fetch(ctx, e, open(t, e))
 		if r := plan.Hydrate(ctx, p); r.Err == nil {
 			t.Errorf("with %s failing, hydrating the fetch gave no error", act)
+		}
+		if act != "rename" {
+			continue
+		}
+		for _, p := range e.Files.(*fake.Files).Paths() {
+			if strings.Contains(p, ".part-") {
+				t.Errorf("a fetch that could not name its folder left %s behind", p)
+			}
 		}
 	}
 	e := pinned(t)
@@ -283,7 +340,7 @@ func TestRunToolFetchesWhatIsNotFetchedYet(t *testing.T) {
 func TestRunToolRefusesAProgramWhoseDigestDiffers(t *testing.T) {
 	d := pinned(t)
 	hydrate(t, d)
-	d.Files.Chmod(program(t, d), 0o755)
+	d.Files.(*fake.Files).Chmod(program(t, d), 0o755)
 	d.Files.Write(program(t, d), []byte("changed in the cache"), 0o755)
 	err := RunTool(ctx, d, "/r/.kit/bin/shellcheck", nil)
 	if err == nil || !strings.Contains(err.Error(), "is not the program kit.lock names") {
@@ -417,7 +474,7 @@ func TestToolsListsEachToolWhereItIsPinned(t *testing.T) {
 	if got, _ := Tools(d, open(t, d)); got[1].State != "fetched here, and checked" {
 		t.Errorf("Tools gave %+v; want shellcheck fetched", got[1])
 	}
-	d.Files.Chmod(program(t, d), 0o755)
+	d.Files.(*fake.Files).Chmod(program(t, d), 0o755)
 	d.Files.Write(program(t, d), []byte("changed"), 0o755)
 	if got, _ := Tools(d, open(t, d)); got[1].State != "fetched here, and not what kit.lock names" {
 		t.Errorf("Tools gave %+v; want shellcheck not what the lock names", got[1])

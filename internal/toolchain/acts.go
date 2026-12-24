@@ -26,6 +26,7 @@ type Desk struct {
 	Presence  ports.Presence
 	Machine   ports.Machine
 	Processes ports.Processes
+	Clock     ports.Clock
 	// Once trusts the checkout for this run alone, and records nothing: the person passed --trust=checkout, as a
 	// script of the repository's does. No environment variable sets it.
 	Once bool
@@ -148,11 +149,27 @@ func said(name string, l Locked) []string {
 	return lines
 }
 
+// alone refuses to pin where mise is in use: one tool manager pins a repository's tools, and there it is mise.
+func alone(d Desk, r Repo, what string) error {
+	ms, err := Detect(d.Files, r.Root)
+	if err != nil {
+		return err
+	}
+	if len(ms) > 0 && ms[0].Name == "mise" {
+		return fmt.Errorf("mise is in use here (%s), and one tool manager pins a repository's tools: %s", ms[0].File, what)
+	}
+	return nil
+}
+
 // Add plans to pin a tool, given as name or name@version, and to lock it for every platform. With no version, it is
-// the tool's newest release. The plan writes kit.yml and kit.lock, each only where it changes.
+// the tool's newest release. The plan writes kit.yml and kit.lock, each only where it changes. Where mise is in use,
+// it refuses, and says to pin the tool in mise's file.
 func Add(ctx context.Context, d Desk, r Repo, list map[string]Entry, tool string, unconfirmed bool) (plan.Plan,
 	Locked, error) {
 	name, version, _ := strings.Cut(tool, "@")
+	if err := alone(d, r, "pin "+name+" in mise's own file"); err != nil {
+		return plan.Plan{}, Locked{}, err
+	}
 	e, err := entryFor(r.pinOf(name), list)
 	if err != nil {
 		return plan.Plan{}, Locked{}, err
@@ -191,8 +208,12 @@ func newest(ctx context.Context, releases ports.Releases, e Entry) (string, erro
 	return version, nil
 }
 
-// Relock plans to lock every pin again, for every platform, and to keep nothing else in kit.lock.
+// Relock plans to lock every pin again, for every platform, and to keep nothing else in kit.lock. Where mise is in
+// use, it refuses, as Add does.
 func Relock(ctx context.Context, d Desk, r Repo, list map[string]Entry, unconfirmed bool) (plan.Plan, error) {
+	if err := alone(d, r, "mise locks them, and kit.lock is not kept beside it"); err != nil {
+		return plan.Plan{}, err
+	}
 	lock := Lock{Tools: map[string]Locked{}}
 	for _, pin := range r.Pins {
 		e, err := entryFor(pin, list)

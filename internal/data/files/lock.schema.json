@@ -80,7 +80,7 @@
         },
         "checksums": {
           "type": "string",
-          "pattern": "\\{file\\}"
+          "minLength": 1
         }
       },
       "required": [

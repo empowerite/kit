@@ -66,10 +66,10 @@ func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 		},
 		"tools check": func(ctx context.Context, call Call, out Out) int {
 			d, r, err := opened(ctx, call, desk)
-			var found []toolchain.Finding
+			var found, noted []toolchain.Finding
 			if err == nil {
 				list, _ := toolchain.List()
-				found, err = toolchain.CheckAll(ctx, d, r, list)
+				found, noted, err = toolchain.CheckAll(ctx, d, r, list)
 			}
 			if err != nil {
 				return fail(out, err)
@@ -79,11 +79,15 @@ func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 				status = 1
 			}
 			if out.JSON {
-				Print(out, "check", map[string]any{"findings": append([]toolchain.Finding{}, found...)})
+				Print(out, "check", map[string]any{"findings": append([]toolchain.Finding{}, found...),
+					"notes": append([]toolchain.Finding{}, noted...)})
 				return status
 			}
 			for _, f := range found {
 				fmt.Fprintf(out.Stdout, "%s: %s\n  why  %s\n  fix  %s\n", f.Where, f.What, f.Why, f.Fix)
+			}
+			for _, f := range noted {
+				fmt.Fprintf(out.Stdout, "note: %s: %s\n  why  %s\n  fix  %s\n", f.Where, f.What, f.Why, f.Fix)
 			}
 			if status == 0 {
 				fmt.Fprintln(out.Stdout, "kit tools check: ok: each tool is pinned, and locked by its digest for the four platforms")
@@ -275,11 +279,19 @@ func decide(ctx context.Context, call Call, out Out, d toolchain.Desk, p plan.Pl
 		status = 1
 	}
 	if out.JSON {
-		Print(out, "plan", map[string]any{"plan": doc, "result": resultOf(applied)})
+		said := map[string]any{"plan": doc, "result": resultOf(applied)}
+		if err == nil {
+			said["approval"] = approval.Proof
+		}
+		Print(out, "plan", said)
 		return status
 	}
 	if err != nil {
 		return fail(out, err)
+	}
+	if approval.Proof.Weaker {
+		fmt.Fprintf(out.Stdout, "kit: approved by a %s answer, which is weaker than the machine's own proof that you are here\n",
+			approval.Proof.Kind)
 	}
 	plan.PrintResult(out.Stdout, applied)
 	return status

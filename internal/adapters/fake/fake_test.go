@@ -125,16 +125,68 @@ func TestRenameMovesADirectoryAndAllItHolds(t *testing.T) {
 	}
 }
 
+func TestFailTakesAPathsStart(t *testing.T) {
+	f := NewFiles()
+	f.Fail["write /a/b.part-*"] = errors.New("broken")
+	if err := f.Write("/a/b.part-xyz/c", nil, 0o644); err == nil || err.Error() != "broken" {
+		t.Errorf("Write below a failing start gave %v; want broken", err)
+	}
+	must(t, f.Write("/a/b/c", nil, 0o644))
+	if got, err := f.Read("/a/b/c"); got == nil || len(got) != 0 || err != nil {
+		t.Errorf("Read of an empty file = %v, %v; want no bytes, and not nil, as the machine's files give", got, err)
+	}
+}
+
+func TestListGivesWhatADirectoryHoldsAndStatWhenItWasMade(t *testing.T) {
+	f := NewFiles()
+	at := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	f.Now = at
+	must(t, f.Write("/d/b/x", nil, 0o644))
+	must(t, f.Link("t", "/d/a"))
+	must(t, f.Write("/d/c", nil, 0o644))
+	if got, err := f.List("/d"); !reflect.DeepEqual(got, []string{"a", "b", "c"}) || err != nil {
+		t.Errorf("List(/d) = %q, %v; want a, b, and c", got, err)
+	}
+	if got, err := f.List("/d/b/"); !reflect.DeepEqual(got, []string{"x"}) || err != nil {
+		t.Errorf("List(/d/b/) = %q, %v; want x", got, err)
+	}
+	if _, err := f.List("/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("List of nothing gave %v; want fs.ErrNotExist", err)
+	}
+	if _, err := f.List("/d/c"); err == nil {
+		t.Error("List of a file gave no error")
+	}
+	for _, p := range []string{"/d", "/d/a", "/d/c"} {
+		if info, _ := f.Stat(p); !info.ModTime().Equal(at) {
+			t.Errorf("Stat(%s).ModTime() = %v; want %v", p, info.ModTime(), at)
+		}
+	}
+}
+
+func TestRenameRefusesWhereADirectoryHoldsSomethingAlready(t *testing.T) {
+	f := NewFiles()
+	must(t, f.Write("/a/x", nil, 0o644))
+	must(t, f.Write("/b/y", nil, 0o644))
+	if err := f.Rename("/a", "/b"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Rename onto a directory that holds something gave %v; want fs.ErrExist", err)
+	}
+	if got, _ := f.List("/b"); !reflect.DeepEqual(got, []string{"y"}) {
+		t.Errorf("after a refused Rename, /b holds %q; want y alone", got)
+	}
+}
+
 func TestFailMakesAnActFail(t *testing.T) {
 	f := NewFiles()
 	must(t, f.Write("/a", []byte("x"), 0o644))
 	broken := errors.New("broken")
-	for _, act := range []string{"read /a", "write /a", "link /b", "remove /a", "stat /a", "mkdir /d", "rename /a", "chmod /a"} {
+	for _, act := range []string{"read /a", "write /a", "link /b", "remove /a", "stat /a", "mkdir /d", "rename /a", "chmod /a",
+		"list /"} {
 		f.Fail[act] = broken
 	}
 	_, read := f.Read("/a")
 	_, stat := f.Stat("/a")
-	for _, err := range []error{read, f.Write("/a", nil, 0), f.Link("t", "/b"), f.Remove("/a"), stat, f.MakeDir("/d"),
+	_, list := f.List("/")
+	for _, err := range []error{read, f.Write("/a", nil, 0), f.Link("t", "/b"), f.Remove("/a"), stat, list, f.MakeDir("/d"),
 		f.Rename("/a", "/c"), f.Chmod("/a", 0)} {
 		if !errors.Is(err, broken) {
 			t.Errorf("a failing act gave %v; want broken", err)
@@ -148,12 +200,21 @@ func TestTheOthersSayWhatTheyAreSetTo(t *testing.T) {
 	if got := (&Clock{at}).Now(); !got.Equal(at) {
 		t.Errorf("Clock.Now = %v; want %v", got, at)
 	}
-	g := &Git{RootDir: "/r", Common: "/r/.git", Tracks: map[string]bool{"a": true}}
+	g := &Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{"a": true}}
 	if root, common, err := g.Root(ctx, "/r/x"); root != "/r" || common != "/r/.git" || err != nil {
 		t.Errorf("Git.Root = %s, %s, %v", root, common, err)
 	}
 	if yes, _ := g.Tracked(ctx, "/r", "a"); !yes {
 		t.Error("Git.Tracked(a) = false; want true")
+	}
+	g.Roots = map[string]string{"/r/worktrees/7": "/r/.git"}
+	for root, want := range map[string]string{"/r": "/r/.git", "/r/worktrees/7": "/r/.git", "/elsewhere": ""} {
+		if common, err := g.Common(root); common != want || (err != nil) != (want == "") {
+			t.Errorf("Git.Common(%s) = %q, %v; want %q", root, common, err, want)
+		}
+	}
+	if _, err := (&Git{Err: errors.New("broken")}).Common("/r"); err == nil {
+		t.Error("Git.Common of a broken git gave no error")
 	}
 	p := &Presence{Proof: ports.Proof{Kind: "touch-id"}}
 	if got, _ := p.Prove(ctx, "approve", "abc"); got.Kind != "touch-id" || !reflect.DeepEqual(p.Asked, []string{"approve"}) {
@@ -169,11 +230,12 @@ func TestReleasesAndDownloadsGiveWhatTheyHold(t *testing.T) {
 	ctx := context.Background()
 	r := &Releases{Tags: map[string]string{"o/r": "v1"}}
 	r.Put("o/r", "v1", "a", "https://x/a", "")
-	if a, err := r.Asset(ctx, "o/r", "v1", "a"); a.URL != "https://x/a" || err != nil {
-		t.Errorf("Asset = %+v, %v", a, err)
+	r.Put("o/r", "v2", "b", "https://x/b", "")
+	if a, err := r.Assets(ctx, "o/r", "v1"); len(a) != 1 || a["a"].URL != "https://x/a" || err != nil {
+		t.Errorf("Assets = %+v, %v; want v1's one file", a, err)
 	}
-	if _, err := r.Asset(ctx, "o/r", "v1", "b"); err == nil {
-		t.Error("Asset of a file the release does not hold gave no error")
+	if _, err := r.Assets(ctx, "o/r", "v9"); err == nil {
+		t.Error("Assets of a release that is not there gave no error")
 	}
 	if tag, err := r.Newest(ctx, "o/r"); tag != "v1" || err != nil {
 		t.Errorf("Newest = %q, %v", tag, err)
@@ -182,10 +244,13 @@ func TestReleasesAndDownloadsGiveWhatTheyHold(t *testing.T) {
 		t.Error("Newest of a repository with no release gave no error")
 	}
 	d := Downloads{"https://x/a": []byte("a")}
-	if got, err := d.Get(ctx, "https://x/a"); string(got) != "a" || err != nil {
+	if got, err := d.Get(ctx, "https://x/a", 1); string(got) != "a" || err != nil {
 		t.Errorf("Get = %q, %v", got, err)
 	}
-	if _, err := d.Get(ctx, "https://x/b"); err == nil {
+	if _, err := d.Get(ctx, "https://x/a", 0); err == nil {
+		t.Error("Get of more than the limit gave no error")
+	}
+	if _, err := d.Get(ctx, "https://x/b", 1); err == nil {
 		t.Error("Get of nothing gave no error")
 	}
 }

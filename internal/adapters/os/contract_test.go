@@ -21,6 +21,10 @@ func contract(t *testing.T, f ports.Files, root string) {
 	if info, err := f.Stat(root + "/d/file"); err != nil || info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm() != 0o444 {
 		t.Errorf("Stat of a file = %v, %v; want a read-only file", info, err)
 	}
+	must(t, f.Write(root+"/empty", nil, 0o644))
+	if got, err := f.Read(root + "/empty"); got == nil || len(got) != 0 || err != nil {
+		t.Errorf("Read of an empty file = %v, %v; want no bytes, and not nil", got, err)
+	}
 	if got, err := f.Read(root + "/d/link"); err != nil || string(got) != "x" {
 		t.Errorf("Read through a link = %q, %v", got, err)
 	}
@@ -39,10 +43,21 @@ func contract(t *testing.T, f ports.Files, root string) {
 			t.Errorf("an act on nothing gave %v; want fs.ErrNotExist", err)
 		}
 	}
+	if names, err := f.List(root + "/d"); len(names) != 2 || names[0] != "file" || names[1] != "link" || err != nil {
+		t.Errorf("List = %q, %v; want file and link, sorted", names, err)
+	}
+	if _, err := f.List(root + "/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("List of nothing gave %v; want fs.ErrNotExist", err)
+	}
 	must(t, f.Remove(root+"/d/file"))
 	must(t, f.Rename(root+"/d", root+"/e"))
 	if _, err := f.Stat(root + "/e/link"); err != nil {
 		t.Errorf("Rename did not move what the directory held: %v", err)
+	}
+	// A directory that holds something already is not replaced, so two who make one at once cannot both win.
+	must(t, f.Write(root+"/f/other", nil, 0o644))
+	if err := f.Rename(root+"/e", root+"/f"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Rename onto a directory that holds something gave %v; want fs.ErrExist", err)
 	}
 }
 

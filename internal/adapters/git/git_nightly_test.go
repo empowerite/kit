@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/empowerite/kit/internal/ports"
@@ -53,6 +54,13 @@ func TestGitFindsTheRootAndWhatItTracksForReal(t *testing.T) {
 	}
 	if yes, err := g.Tracked(ctx, dir, "other"); yes || err != nil {
 		t.Errorf("Tracked(other) = %v, %v; want false", yes, err)
+	}
+	// What kit reads of the files git keeps is what git itself says.
+	for _, root := range []string{dir, dir + "/wt"} {
+		out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+		if common, _ := g.Common(root); err != nil || common != strings.TrimSpace(string(out)) {
+			t.Errorf("Common(%s) = %s; git says %s (%v)", root, common, out, err)
+		}
 	}
 	if _, _, err := g.Root(ctx, "/"); err == nil {
 		t.Error("Root of / gave no error")

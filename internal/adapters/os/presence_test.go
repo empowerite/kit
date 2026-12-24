@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	goos "os"
 	"strings"
 	"testing"
@@ -131,13 +132,18 @@ func TestNewPresenceIsTheMachinesTerminalAndOwner(t *testing.T) {
 	if p.owner != machineOwner() {
 		t.Errorf("NewPresence's owner is %+v; want the machine's, %+v", p.owner, machineOwner())
 	}
-	// Whether the test has a terminal depends on where it runs: what it may assert is that the machine's own is what
-	// opens, and that where there is none, the error is the system's.
-	tty, err := machineTerminal()
-	switch {
-	case err == nil:
-		tty.Close()
-	case !errors.Is(err, goos.ErrNotExist) && !strings.Contains(err.Error(), "/dev/tty"):
-		t.Errorf("machineTerminal() = %v; want /dev/tty opened, or the system's error for it", err)
+	// Whether the test has a terminal depends on where it runs. Either way, what NewPresence opens is the machine's
+	// terminal, /dev/tty: the file it opened, or the path the system's error names.
+	tty, err := p.open()
+	if err == nil {
+		defer tty.Close()
+		if f, ok := tty.(*goos.File); !ok || f.Name() != "/dev/tty" {
+			t.Errorf("NewPresence opened %v; want /dev/tty", tty)
+		}
+		return
+	}
+	var refused *fs.PathError
+	if !errors.As(err, &refused) || refused.Path != "/dev/tty" {
+		t.Errorf("NewPresence's terminal gave %v; want the system's error for /dev/tty", err)
 	}
 }

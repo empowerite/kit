@@ -15,14 +15,16 @@ import (
 	"github.com/empowerite/kit/internal/ports"
 )
 
-// miseFiles are the files of a clone that mise reads: its configuration, where it may stand, the local ones beside
-// it, the .tool-versions it reads too, and its lock.
-var miseFiles = []string{"mise.toml", ".mise.toml", ".config/mise.toml", "mise/config.toml", ".config/mise/config.toml",
-	"mise.local.toml", ".mise.local.toml", ".config/mise/config.local.toml", ".tool-versions", "mise.lock"}
+// kits are the files of kit's own a clone's trust covers, and the .envrc that direnv runs: of kit.yml, its tools:
+// alone, which name what kit fetches and runs.
+var kits = []string{"kit.yml", "kit.lock", ".envrc"}
 
-// covers are the files a clone's trust covers, by their paths from the root: what names the tools kit fetches and
-// runs, what names the tools mise runs for kit exec, and the .envrc that direnv runs, those of them that exist.
-var covers = append([]string{"kit.yml", "kit.lock", ".envrc"}, miseFiles...)
+// covers gives the files a clone's trust covers, by their paths from the root, those of them that exist: kit's, and
+// every file of mise's, which names the tools mise runs for kit exec, by any MISE_ENV.
+func covers(d Desk, r Repo) ([]string, error) {
+	mise, err := miseFilesIn(d.Files, r.Root)
+	return append(slices.Clone(kits), mise...), err
+}
 
 // Covered is what a trust covers: each file by its path and its sha256, and the tools kit.lock pins, so that kit can
 // say what changed since.
@@ -37,15 +39,23 @@ type Seen struct {
 	URLs    []string `json:"urls"`
 }
 
-// cover reads what a clone's trust covers, as the repository holds it now.
+// cover reads what a clone's trust covers, as the repository holds it now. Of kit.yml, it is the pins, as kit reads
+// them, so that a change to the rest of kit.yml asks for no new trust.
 func cover(d Desk, r Repo) (Covered, error) {
 	c := Covered{Files: map[string]string{}, Tools: map[string]Seen{}}
-	for _, name := range covers {
+	names, err := covers(d, r)
+	if err != nil {
+		return c, err
+	}
+	for _, name := range names {
 		text, err := read(d.Files, r.Root+"/"+name)
-		if err != nil {
+		switch {
+		case err != nil:
 			return c, err
-		}
-		if text != nil {
+		case name == "kit.yml" && len(r.Pins) > 0:
+			pins, _ := json.Marshal(r.Pins)
+			c.Files[name] = digestOf(pins)
+		case name != "kit.yml" && text != nil:
 			c.Files[name] = digestOf(text)
 		}
 	}
@@ -145,14 +155,30 @@ func Changes(before, after Covered) []string {
 			said = append(said, name+" is no longer pinned")
 		}
 	}
-	for _, name := range covers {
+	seen := map[string]bool{}
+	for _, files := range []map[string]string{before.Files, after.Files} {
+		for name := range files {
+			seen[name] = true
+		}
+	}
+	names := slices.Clone(kits)
+	for _, name := range slices.Sorted(maps.Keys(seen)) {
+		if !slices.Contains(kits, name) {
+			names = append(names, name)
+		}
+	}
+	for _, name := range names {
 		now, was := after.Files[name], before.Files[name]
+		is := " is"
+		if name == "kit.yml" {
+			name, is = "kit.yml's tools", " are"
+		}
 		switch {
 		case now == was:
 		case was == "":
-			said = append(said, name+" is new")
+			said = append(said, name+is+" new")
 		case now == "":
-			said = append(said, name+" is gone")
+			said = append(said, name+is+" gone")
 		default:
 			said = append(said, name+" changed")
 		}

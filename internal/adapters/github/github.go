@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/empowerite/kit/internal/ports"
 )
@@ -49,16 +50,27 @@ func (m *Memory) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: a.Status, Body: io.NopCloser(bytes.NewReader([]byte(a.Body))), Request: req}, nil
 }
 
-// client gives the client that sends through m, or the real one where m is nil.
-func client(m *Memory) *http.Client {
-	if m == nil {
-		return http.DefaultClient
+// The longest kit waits: for an answer of GitHub's API, and for a whole download.
+const (
+	asking      = 30 * time.Second
+	downloading = 10 * time.Minute
+)
+
+// asked is the most an answer of GitHub's API may hold.
+const asked = 16 << 20
+
+// client gives the client that sends through m, or through the machine's network where m is nil, and that waits no
+// longer than timeout for a whole answer.
+func client(m *Memory, timeout time.Duration) *http.Client {
+	c := &http.Client{Timeout: timeout}
+	if m != nil {
+		c.Transport = m
 	}
-	return &http.Client{Transport: m}
+	return c
 }
 
-// get asks an address, with headers, and gives its status and its body.
-func get(ctx context.Context, c *http.Client, url string, headers map[string]string) (int, []byte, error) {
+// get asks an address, with headers, and gives its status and its body, which it refuses past limit bytes.
+func get(ctx context.Context, c *http.Client, url string, headers map[string]string, limit int64) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, nil, err
@@ -71,7 +83,10 @@ func get(ctx context.Context, c *http.Client, url string, headers map[string]str
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err == nil && int64(len(body)) > limit {
+		err = fmt.Errorf("%s holds more than %d bytes", url, limit)
+	}
 	return resp.StatusCode, body, err
 }
 
@@ -82,7 +97,7 @@ type Releases struct {
 }
 
 // NewReleases gives GitHub's releases, asked with token, or with none where it is "". m is nil for the real GitHub.
-func NewReleases(token string, m *Memory) Releases { return Releases{client(m), token} }
+func NewReleases(token string, m *Memory) Releases { return Releases{client(m, asking), token} }
 
 // release is what GitHub says of a release.
 type release struct {
@@ -100,7 +115,7 @@ func (r Releases) release(ctx context.Context, repo, path, missing string) (rele
 		headers["Authorization"] = "Bearer " + r.token
 	}
 	var got release
-	status, body, err := get(ctx, r.client, "https://api.github.com/repos/"+repo+"/releases/"+path, headers)
+	status, body, err := get(ctx, r.client, "https://api.github.com/repos/"+repo+"/releases/"+path, headers, asked)
 	switch {
 	case err != nil:
 		return got, fmt.Errorf("github: %w", err)
@@ -117,21 +132,20 @@ func (r Releases) release(ctx context.Context, repo, path, missing string) (rele
 	return got, nil
 }
 
-func (r Releases) Asset(ctx context.Context, repo, tag, name string) (ports.Asset, error) {
+func (r Releases) Assets(ctx context.Context, repo, tag string) (map[string]ports.Asset, error) {
 	got, err := r.release(ctx, repo, "tags/"+tag, "no release "+tag)
 	if err != nil {
-		return ports.Asset{}, err
+		return nil, err
 	}
+	assets := map[string]ports.Asset{}
 	for _, a := range got.Assets {
-		if a.Name == name {
-			digest := ""
-			if a.Digest != nil {
-				digest = *a.Digest
-			}
-			return ports.Asset{URL: a.URL, Digest: digest}, nil
+		digest := ""
+		if a.Digest != nil {
+			digest = *a.Digest
 		}
+		assets[a.Name] = ports.Asset{URL: a.URL, Digest: digest}
 	}
-	return ports.Asset{}, fmt.Errorf("github: %s %s has no file %s", repo, tag, name)
+	return assets, nil
 }
 
 func (r Releases) Newest(ctx context.Context, repo string) (string, error) {
@@ -143,10 +157,10 @@ func (r Releases) Newest(ctx context.Context, repo string) (string, error) {
 type Downloads struct{ client *http.Client }
 
 // NewDownloads gives downloads through m, or the real ones where m is nil.
-func NewDownloads(m *Memory) Downloads { return Downloads{client(m)} }
+func NewDownloads(m *Memory) Downloads { return Downloads{client(m, downloading)} }
 
-func (d Downloads) Get(ctx context.Context, url string) ([]byte, error) {
-	status, body, err := get(ctx, d.client, url, nil)
+func (d Downloads) Get(ctx context.Context, url string, limit int64) ([]byte, error) {
+	status, body, err := get(ctx, d.client, url, nil, limit)
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("download: %w", err)

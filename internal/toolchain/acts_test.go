@@ -2,14 +2,19 @@ package toolchain
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
 	"github.com/empowerite/kit/internal/data"
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/ports"
 )
+
+// now is the time the desks of these tests say it is.
+var now = time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 
 // desk gives a desk at /r/sub of a clone at /r, whose forge holds shellcheck 0.11.0 as kit's list names it.
 func desk(t *testing.T) (Desk, map[string]Entry) {
@@ -18,8 +23,8 @@ func desk(t *testing.T) (Desk, map[string]Entry) {
 	e := shellcheck(t, f, "0.11.0", true)
 	f.newest["koalaman/shellcheck"] = "v0.11.0"
 	files := fake.NewFiles()
-	d := Desk{Dir: "/r/sub", Files: files, Git: &fake.Git{RootDir: "/r", Common: "/r/.git", Tracks: map[string]bool{}},
-		Releases: f, Downloads: f, Presence: &fake.Presence{Proof: ports.Proof{Kind: "touch-id"}}}
+	d := Desk{Dir: "/r/sub", Files: files, Git: &fake.Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{}},
+		Releases: f, Downloads: f, Presence: &fake.Presence{Proof: ports.Proof{Kind: "owner"}}, Clock: &fake.Clock{T: now}}
 	return d, map[string]Entry{"shellcheck": e}
 }
 
@@ -100,7 +105,7 @@ func TestAddRefusesWhatItCannotPin(t *testing.T) {
 	r := open(t, d)
 	for _, c := range []struct{ tool, want string }{
 		{"mystery", "kit's list holds no mystery"},
-		{"shellcheck@9.9.9", "has no file"},
+		{"shellcheck@9.9.9", "has no release v9.9.9"},
 	} {
 		if _, _, err := Add(ctx, d, r, list, c.tool, false); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("Add(%s) gave %v; want %q", c.tool, err, c.want)
@@ -210,5 +215,28 @@ func TestReadPinsRefusesANameThatIsNoToolsName(t *testing.T) {
 	}
 	if _, err := ReadLock([]byte(`{"tools": {"../../.git/hooks/pre-commit": {}}}`)); err == nil {
 		t.Error("ReadLock took a tool name that leaves .kit/bin")
+	}
+}
+
+func TestAddAndLockRefuseWhereMiseIsInUse(t *testing.T) {
+	d, list := desk(t)
+	d.Files.Write("/r/.config/mise.toml", []byte("[tools]\nshellcheck = \"0.11.0\"\n"), 0o644)
+	r := open(t, d)
+	if _, _, err := Add(ctx, d, r, list, "shellcheck@0.11.0", false); err == nil ||
+		err.Error() != "mise is in use here (.config/mise.toml), and one tool manager pins a repository's tools: pin shellcheck in mise's own file" {
+		t.Errorf("Add where mise is in use gave %v; want it refused", err)
+	}
+	if _, err := Relock(ctx, d, r, list, false); err == nil || !strings.Contains(err.Error(), "mise is in use here") {
+		t.Errorf("Relock where mise is in use gave %v; want it refused", err)
+	}
+	if got := d.Files.(*fake.Files).Paths(); slices.Contains(got, "/r/kit.yml") || slices.Contains(got, "/r/kit.lock") {
+		t.Errorf("a refused Add left %q", got)
+	}
+	d.Files.(*fake.Files).Fail["read /r/aqua.yaml"] = errors.New("broken")
+	if _, _, err := Add(ctx, d, r, list, "shellcheck@0.11.0", false); err == nil || err.Error() != "broken" {
+		t.Errorf("Add with a tool manager's file unreadable gave %v", err)
+	}
+	if _, err := Relock(ctx, d, r, list, false); err == nil || err.Error() != "broken" {
+		t.Errorf("Relock with a tool manager's file unreadable gave %v", err)
 	}
 }

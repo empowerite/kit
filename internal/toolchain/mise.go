@@ -2,9 +2,13 @@ package toolchain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -18,19 +22,103 @@ type Manager struct {
 	Name, File string
 }
 
-// miseConfigs are the files that show mise is in use: those of miseFiles that configure it. Trust covers each of
-// miseFiles, so it covers every file Detect takes as mise's.
-var miseConfigs = slices.DeleteFunc(slices.Clone(miseFiles), func(name string) bool {
-	return name == "mise.lock" || name == ".tool-versions"
-})
+// Where mise's files stand, and their names there: at the root and in .config/, mise.toml and its forms, such as
+// .mise.toml, mise.local.toml, and mise.ci.toml for MISE_ENV=ci, with the lock beside each; in mise/, .mise/, and
+// .config/mise/, config.toml and mise.toml and their forms; in their conf.d/, each .toml, and a folder's mise.toml.
+var (
+	miseNamed  = regexp.MustCompile(`^\.?mise(\.[^.]+)*\.(toml|lock)$`)
+	miseInDir  = regexp.MustCompile(`^(config|mise)(\.[^.]+)*\.(toml|lock)$`)
+	miseConfD  = regexp.MustCompile(`\.toml$`)
+	miseFolder = regexp.MustCompile(`^mise(\.[^.]+)*\.toml$`)
+	miseDirs   = []struct {
+		dir   string
+		names *regexp.Regexp
+	}{
+		{"", miseNamed}, {".config", miseNamed}, {"mise", miseInDir}, {".mise", miseInDir}, {".config/mise", miseInDir},
+		{"mise/conf.d", miseConfD}, {".mise/conf.d", miseConfD}, {".config/mise/conf.d", miseConfD},
+	}
+)
 
-// managers are the tool managers kit knows by their files. kit reads mise's; it names the others, and says that it
-// does not read them yet.
+// listed gives the names a folder of the repository holds, or none where there is no such folder.
+func listed(files ports.Files, dir string) ([]string, error) {
+	names, err := files.List(dir)
+	if err == nil {
+		return names, nil
+	}
+	if info, stat := files.Stat(dir); errors.Is(stat, fs.ErrNotExist) || (stat == nil && !info.IsDir()) {
+		return nil, nil
+	}
+	return nil, err
+}
+
+// miseFilesIn gives every file of mise's a repository holds, by its path from the root, in the order mise's folders
+// are read: its files of configuration, by any MISE_ENV, local or not, the locks beside them, and .tool-versions,
+// which mise reads too.
+func miseFilesIn(files ports.Files, root string) ([]string, error) {
+	var found []string
+	for _, at := range miseDirs {
+		names, err := listed(files, path.Join(root, at.dir))
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			rel := path.Join(at.dir, name)
+			if at.names.MatchString(name) {
+				found = append(found, rel)
+				continue
+			}
+			if at.names != miseConfD {
+				continue
+			}
+			inner, err := listed(files, path.Join(root, rel))
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range inner {
+				if miseFolder.MatchString(name) {
+					found = append(found, rel+"/"+name)
+				}
+			}
+		}
+	}
+	text, err := read(files, root+"/.tool-versions")
+	if text != nil {
+		found = append(found, ".tool-versions")
+	}
+	return found, err
+}
+
+// miseConfigs gives mise's files of configuration among its files: those that are not a lock, nor .tool-versions.
+func miseConfigs(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return !strings.HasSuffix(name, ".toml")
+	})
+}
+
+// local says whether a file of mise's is local to a desk, as mise.local.toml is: the person's own, and not checked in.
+func local(name string) bool { return slices.Contains(strings.Split(path.Base(name), "."), "local") }
+
+// miseLockOf gives the lock mise keeps beside a file of configuration: in its folder, or for one in a conf.d, the
+// folder above it, named mise.lock, with the file's MISE_ENV and local in the name, as mise.ci.lock and
+// mise.local.lock are.
+func miseLockOf(config string) string {
+	dir := path.Dir(config)
+	switch {
+	case path.Base(dir) == "conf.d":
+		return path.Join(path.Dir(dir), "mise.lock")
+	case path.Base(path.Dir(dir)) == "conf.d":
+		return path.Join(path.Dir(path.Dir(dir)), "mise.lock")
+	}
+	parts := strings.Split(strings.TrimPrefix(path.Base(config), "."), ".")
+	return path.Join(dir, strings.Join(append([]string{"mise"}, parts[1:len(parts)-1]...), ".")+".lock")
+}
+
+// managers are the tool managers kit knows by their files, other than mise, whose files miseFilesIn finds. kit reads
+// mise's; it names the others, and says that it does not read them yet.
 var managers = []struct {
 	name  string
 	files []string
 }{
-	{"mise", miseConfigs},
 	{"asdf", []string{".tool-versions"}},
 	{"aqua", []string{"aqua.yaml", ".aqua.yaml", "aqua.yml"}},
 	{"Nix", []string{"flake.nix"}},
@@ -38,9 +126,18 @@ var managers = []struct {
 	{"Homebrew", []string{"Brewfile"}},
 }
 
-// Detect gives the tool managers a repository shows it uses, in the order kit knows them.
+// Detect gives the tool managers a repository shows it uses, mise first, then in the order kit knows them. mise is
+// in use where any file of its configuration is there, and is named by the first that is checked in.
 func Detect(files ports.Files, root string) ([]Manager, error) {
+	names, err := miseFilesIn(files, root)
+	if err != nil {
+		return nil, err
+	}
 	var found []Manager
+	if configs := miseConfigs(names); len(configs) > 0 {
+		shared := slices.DeleteFunc(slices.Clone(configs), local)
+		found = append(found, Manager{"mise", append(shared, configs...)[0]})
+	}
 	for _, m := range managers {
 		for _, name := range m.files {
 			text, err := read(files, root+"/"+name)
@@ -62,16 +159,16 @@ var misePlatforms = []string{"linux-arm64", "linux-x64", "macos-arm64", "macos-x
 // relock is the fix of a lock that lacks a platform or a digest.
 const relockMise = "mise lock --platform=linux-arm64,linux-x64,macos-arm64,macos-x64"
 
-// miseTools gives the tools mise.toml pins, with each version as mise.toml writes it.
-func miseTools(text []byte) (map[string]string, error) {
-	var file struct {
+// miseTools gives the tools a file of mise's configuration pins, with each version as the file writes it.
+func miseTools(file string, text []byte) (map[string]string, error) {
+	var config struct {
 		Tools map[string]any `toml:"tools"`
 	}
-	if _, err := toml.Decode(string(text), &file); err != nil {
-		return nil, fmt.Errorf("mise.toml: %w", err)
+	if _, err := toml.Decode(string(text), &config); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	tools := map[string]string{}
-	for name, v := range file.Tools {
+	for name, v := range config.Tools {
 		switch v := v.(type) {
 		case string:
 			tools[name] = v
@@ -90,54 +187,75 @@ func miseTools(text []byte) (map[string]string, error) {
 	return tools, nil
 }
 
-// CheckMise holds mise.toml and mise.lock to the charter's bar: a lock that is checked in, with each tool locked for
-// each of the four platforms, by a digest. Each finding says what, why, and the fix. kit changes no file of mise's.
-func CheckMise(tomlText, lockText []byte, tracked bool) ([]Finding, error) {
-	tools, err := miseTools(tomlText)
+// strictMode says whether a file of mise's configuration sets mise's locked mode, under [tool_config] for its folder, or
+// under [settings], so that mise refuses a tool its lock does not name.
+func strictMode(text []byte) bool {
+	var config struct {
+		ToolConfig struct {
+			Locked bool `toml:"locked"`
+		} `toml:"tool_config"`
+		Settings struct {
+			Locked bool `toml:"locked"`
+		} `toml:"settings"`
+	}
+	toml.Decode(string(text), &config)
+	return config.ToolConfig.Locked || config.Settings.Locked
+}
+
+// CheckMise holds a file of mise's configuration and the lock beside it to the charter's bar: a lock that is checked
+// in, with each version of each tool locked for each of the four platforms, by a digest. Each finding says what, why,
+// and the fix. kit changes no file of mise's.
+func CheckMise(file string, text []byte, lock string, lockText []byte, tracked bool) ([]Finding, error) {
+	tools, err := miseTools(file, text)
 	if err != nil {
 		return nil, err
 	}
 	if lockText == nil {
-		return []Finding{{"mise.toml", "mise keeps no lock",
+		return []Finding{{file, "mise keeps no lock",
 			"without a lock, mise chooses a version when it installs, so a desk and CI can run different tools",
-			"set lockfile = true under [settings] in mise.toml, run " + relockMise + ", and commit mise.lock"}}, nil
+			"set lockfile = true under [settings] in " + file + ", run " + relockMise + ", and commit " + lock}}, nil
 	}
-	var lock struct {
+	var entries struct {
 		Tools map[string][]map[string]any `toml:"tools"`
 	}
-	if _, err := toml.Decode(string(lockText), &lock); err != nil {
-		return nil, fmt.Errorf("mise.lock: %w", err)
+	if _, err := toml.Decode(string(lockText), &entries); err != nil {
+		return nil, fmt.Errorf("%s: %w", lock, err)
 	}
 	var found []Finding
-	add := func(what, why, fix string) { found = append(found, Finding{"mise.lock", what, why, fix}) }
+	add := func(what, why, fix string) { found = append(found, Finding{lock, what, why, fix}) }
 	if !tracked {
-		add("mise.lock is not checked in", "CI does not see a lock that only a desk holds", "git add mise.lock, and commit it")
+		add(lock+" is not checked in", "CI does not see a lock that only a desk holds", "git add "+lock+", and commit it")
 	}
 	for _, name := range slices.Sorted(maps.Keys(tools)) {
-		entries := lock.Tools[name]
-		if len(entries) == 0 {
-			add("mise.lock holds no "+name, "mise.toml pins it, and no digest says which bytes to run", "mise lock")
+		each := entries.Tools[name]
+		if len(each) == 0 {
+			add(lock+" holds no "+name, file+" pins it, and no digest says which bytes to run", "mise lock")
 			continue
 		}
-		entry := entries[0]
-		platforms := map[string]map[string]any{}
-		for key, v := range entry {
-			if p, ok := strings.CutPrefix(key, "platforms."); ok {
-				platforms[p], _ = v.(map[string]any)
+		for _, entry := range each {
+			tool := name
+			if len(each) > 1 {
+				tool = fmt.Sprintf("%s %v", name, entry["version"])
 			}
-		}
-		if len(platforms) == 0 {
-			why, fix := byVersion(name)
-			add(fmt.Sprintf("%s %v has a version and no digest", name, entry["version"]), why, fix)
-			continue
-		}
-		for _, p := range misePlatforms {
-			file, ok := platforms[p]
-			switch {
-			case !ok:
-				add(fmt.Sprintf("mise.lock holds no file of %s for %s", name, p), "a machine of that platform has nothing locked", relockMise)
-			case file["checksum"] == nil || file["checksum"] == "":
-				add(fmt.Sprintf("mise.lock holds no digest of %s for %s", name, p), "nothing holds what that platform fetches to its bytes", relockMise)
+			platforms := map[string]map[string]any{}
+			for key, v := range entry {
+				if p, ok := strings.CutPrefix(key, "platforms."); ok {
+					platforms[p], _ = v.(map[string]any)
+				}
+			}
+			if len(platforms) == 0 {
+				why, fix := byVersion(name)
+				add(fmt.Sprintf("%s %v has a version and no digest", name, entry["version"]), why, fix)
+				continue
+			}
+			for _, p := range misePlatforms {
+				locked, ok := platforms[p]
+				switch {
+				case !ok:
+					add(fmt.Sprintf("%s holds no file of %s for %s", lock, tool, p), "a machine of that platform has nothing locked", relockMise)
+				case locked["checksum"] == nil || locked["checksum"] == "":
+					add(fmt.Sprintf("%s holds no digest of %s for %s", lock, tool, p), "nothing holds what that platform fetches to its bytes", relockMise)
+				}
 			}
 		}
 	}
@@ -160,51 +278,93 @@ func byVersion(name string) (string, string) {
 		"pin it through a source that keeps a digest, such as mise's aqua: or github: backend, where the tool publishes programs"
 }
 
-// CheckAll holds a repository's tools to the charter's bar, with the tool manager it uses: mise's files, or kit's own
-// pins and lock where kit is the tool manager. A tool manager kit does not read is named. Where there is nothing to
-// work from, it says so, and offers the two fixes.
-func CheckAll(ctx context.Context, d Desk, r Repo, list map[string]Entry) ([]Finding, error) {
-	ms, err := Detect(d.Files, r.Root)
+// checkMise holds each of mise's files of configuration that is checked in to the lock beside it, and finds where
+// none sets mise's locked mode. A desk's local files are the person's own, so they are not held.
+func checkMise(ctx context.Context, d Desk, r Repo) ([]Finding, error) {
+	names, err := miseFilesIn(d.Files, r.Root)
 	if err != nil {
 		return nil, err
 	}
 	var found []Finding
-	mise := false
-	for _, m := range ms {
-		if m.Name != "mise" {
-			found = append(found, Finding{m.File, fmt.Sprintf("%s is in use (%s), and kit does not read it yet", m.Name, m.File),
-				"kit cannot check that a desk and CI run the same tools", "none from kit yet: kit reads mise alone for now"})
-			continue
+	var shared []string
+	strict := false
+	for _, config := range slices.DeleteFunc(miseConfigs(names), local) {
+		shared = append(shared, config)
+		text, err := read(d.Files, r.Root+"/"+config)
+		lock := miseLockOf(config)
+		var lockText []byte
+		if err == nil {
+			lockText, err = read(d.Files, r.Root+"/"+lock)
 		}
-		mise = true
-		tomlText, _ := read(d.Files, r.Root+"/"+m.File)
-		lockText, err := read(d.Files, r.Root+"/mise.lock")
 		tracked := false
 		if err == nil && lockText != nil {
-			tracked, err = d.Git.Tracked(ctx, r.Root, "mise.lock")
+			tracked, err = d.Git.Tracked(ctx, r.Root, lock)
 		}
 		var more []Finding
 		if err == nil {
-			more, err = CheckMise(tomlText, lockText, tracked)
+			more, err = CheckMise(config, text, lock, lockText, tracked)
 		}
 		if err != nil {
 			return nil, err
 		}
-		found = append(found, more...)
+		strict = strict || strictMode(text)
+		for _, f := range more {
+			if !slices.Contains(found, f) {
+				found = append(found, f)
+			}
+		}
+	}
+	if len(shared) > 0 && !strict {
+		found = append(found, Finding{shared[0], "mise does not refuse a tool its lock does not name",
+			"without its locked mode, mise looks such a tool up through GitHub's API or a registry, so CI can run " +
+				"what no lock holds", "set locked = true under [tool_config] in " + shared[0]})
+	}
+	return found, nil
+}
+
+// CheckAll holds a repository's tools to the charter's bar, with the tool manager it uses: mise's files, or kit's own
+// pins and lock where kit is the tool manager. Where there is nothing to work from, it says so, and offers the two
+// fixes. A tool manager kit does not read is a finding, since kit cannot check it; where kit is the tool manager, it
+// is noted instead, and fails nothing, as the repository may use it for what kit does not pin.
+func CheckAll(ctx context.Context, d Desk, r Repo, list map[string]Entry) (found, noted []Finding, err error) {
+	ms, err := Detect(d.Files, r.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	mise := slices.ContainsFunc(ms, func(m Manager) bool { return m.Name == "mise" })
+	kit := !mise && r.KitYML != ""
+	for _, m := range ms {
+		if m.Name == "mise" {
+			more, err := checkMise(ctx, d, r)
+			if err != nil {
+				return nil, nil, err
+			}
+			found = append(found, more...)
+			continue
+		}
+		unread := Finding{m.File, fmt.Sprintf("%s is in use (%s), and kit does not read it yet", m.Name, m.File),
+			"kit cannot check that a desk and CI run the same tools", "none from kit yet: kit reads mise alone for now"}
+		if kit {
+			unread.Why = "kit cannot see whether it pins a tool that kit.yml pins too"
+			unread.Fix = "pin each tool in one of them alone"
+			noted = append(noted, unread)
+			continue
+		}
+		found = append(found, unread)
 	}
 	switch {
 	case mise && len(r.Pins) > 0:
 		found = append(found, Finding{"kit.yml", "kit.yml pins tools, and mise is in use",
 			"two tool managers can pin one tool two ways, and a desk and CI may take different ones",
-			"pin them in mise.toml, and take tools: out of kit.yml"})
-	case !mise && r.KitYML != "":
+			"pin them in mise's own files, and take tools: out of kit.yml"})
+	case kit:
 		found = append(found, CheckLock(r.Pins, list, r.Lock)...)
 	case len(ms) == 0:
 		found = append(found, Finding{".", "kit has nothing to work from: no kit.yml, and no tool manager",
 			"nothing pins the tools this repository's work runs with",
 			"adopt kit: kit tools add <tool> writes kit.yml and kit.lock; or, with a tool manager in place, set up its lock"})
 	}
-	return found, nil
+	return found, noted, nil
 }
 
 // throughMise runs a command through the mise on the machine, once kit may, saying first what the check finds.
@@ -212,7 +372,7 @@ func throughMise(ctx context.Context, d Desk, r Repo, argv []string, said io.Wri
 	if err := Allowed(ctx, d, r); err != nil {
 		return err
 	}
-	found, err := CheckAll(ctx, d, r, nil)
+	found, _, err := CheckAll(ctx, d, r, nil)
 	if err != nil {
 		return err
 	}

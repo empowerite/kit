@@ -7,8 +7,11 @@ import (
 	"io/fs"
 	goos "os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -35,12 +38,20 @@ func (Files) Link(target, path string) error {
 	return goos.Symlink(target, path)
 }
 
-func (Files) ReadLink(path string) (string, error)      { return goos.Readlink(path) }
-func (Files) Remove(path string) error                  { return goos.Remove(path) }
-func (Files) Stat(path string) (fs.FileInfo, error)     { return goos.Lstat(path) }
-func (Files) MakeDir(path string) error                 { return goos.MkdirAll(path, 0o755) }
-func (Files) Rename(from, to string) error              { return goos.Rename(from, to) }
-func (Files) Chmod(path string, perm fs.FileMode) error { return goos.Chmod(path, perm) }
+func (Files) ReadLink(path string) (string, error)  { return goos.Readlink(path) }
+func (Files) Remove(path string) error              { return goos.Remove(path) }
+func (Files) Stat(path string) (fs.FileInfo, error) { return goos.Lstat(path) }
+func (Files) Rename(from, to string) error          { return goos.Rename(from, to) }
+
+func (Files) List(dir string) ([]string, error) {
+	entries, err := goos.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	slices.Sort(names)
+	return names, err
+}
 
 // Clock is the machine's clock.
 type Clock struct{}
@@ -102,8 +113,22 @@ func lookPath(name string, env []string) (string, error) {
 	return "", fmt.Errorf("there is no %s on the PATH", name)
 }
 
-// Machine is the machine kit runs on.
-type Machine struct{}
+// Machine is the machine kit runs on. Its home gives the home of the person's account, nil for the system's own
+// user database's.
+type Machine struct {
+	home func() (string, error)
+}
+
+// home gives the home of the person's account, as the system's user database gives it for the user that runs kit.
+func home() (string, error) { return homeOf(user.LookupId(strconv.Itoa(goos.Getuid()))) }
+
+// homeOf gives an account's home, as the user database looked it up.
+func homeOf(u *user.User, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
+}
 
 func (Machine) Platform() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
@@ -113,16 +138,22 @@ func (Machine) Cache() (string, error) {
 	return dir + "/kit", err
 }
 
-// State is where kit keeps what is the person's, as XDG_STATE_HOME names it, or ~/.local/state.
-func (Machine) State() (string, error) {
-	if dir := goos.Getenv("XDG_STATE_HOME"); dir != "" {
-		return dir + "/kit", nil
+// State is where kit keeps what is the person's, such as what they trust: .local/state/kit in the home of their
+// account, as the system's user database gives it. No environment variable moves it, so whoever sets kit's
+// environment cannot point kit at a store of trust of their own making.
+func (m Machine) State() (string, error) {
+	lookup := m.home
+	if lookup == nil {
+		lookup = home
 	}
-	home := goos.Getenv("HOME")
-	if home == "" {
-		return "", errors.New("kit has no home: HOME is not set")
+	dir, err := lookup()
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("kit cannot find your account's home in the system's user database: %w", err)
+	case dir == "":
+		return "", errors.New("kit cannot find your account's home: the system's user database gives none")
 	}
-	return home + "/.local/state/kit", nil
+	return dir + "/.local/state/kit", nil
 }
 
 // Executable gives the path of the kit that runs, with no link in it.

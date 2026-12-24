@@ -57,6 +57,7 @@ func desk() (toolchain.Desk, error) {
 		Presence:  kitos.NewPresence(),
 		Machine:   kitos.Machine{},
 		Processes: kitos.Processes{},
+		Clock:     kitos.Clock{},
 	}, err
 }
 

@@ -105,3 +105,19 @@ func TestTheRepositorysEntryWinsOverKits(t *testing.T) {
 		t.Errorf("EntryOf gave %s's entry; want the repository's", got.GitHub)
 	}
 }
+
+func TestCheckLockHoldsEachFileToTheOneItsEntryNames(t *testing.T) {
+	// Its digest holds a file to its bytes; the check holds it to where its entry says it comes from, and to the
+	// program in it, so that a lock edited to fetch elsewhere, or to run something else, fails before any fetch.
+	lock, e := locked(t)
+	l := lock.Tools["shellcheck"]
+	f := l.Files["linux/amd64"]
+	f.URL = "https://example.com/shellcheck.tar.gz"
+	l.Files["linux/amd64"] = f
+	f = l.Files["darwin/arm64"]
+	f.Program = "shellcheck-v0.11.0/README.txt"
+	l.Files["darwin/arm64"] = f
+	finds(t, CheckLock([]Pin{{Name: "shellcheck", Version: "0.11.0"}}, map[string]Entry{"shellcheck": e}, lock),
+		"kit.lock runs shellcheck for darwin/arm64 from shellcheck-v0.11.0/README.txt in its file, and its entry names shellcheck-v0.11.0/shellcheck",
+		"kit.lock fetches shellcheck for linux/amd64 from https://example.com/shellcheck.tar.gz, which is not the file its entry names")
+}

@@ -51,7 +51,7 @@
               },
               "checksums": {
                 "type": "string",
-                "pattern": "\\{file\\}"
+                "minLength": 1
               },
               "version": {
                 "$ref": "#/$defs/version"
