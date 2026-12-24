@@ -30,19 +30,20 @@ func (g Git) git(ctx context.Context, args ...string) (int, string, error) {
 	return code, out.String(), nil
 }
 
-// Root asks git for the root of the working tree, and reads the common directory as Common does, so that the two
+// Root asks git for the root of the working tree and for the folder dir is below it, which git gives however dir is
+// spelled, through a link or in another case; and it reads the common directory as Common does, so that the two
 // always give it alike.
-func (g Git) Root(ctx context.Context, dir string) (string, string, error) {
-	code, out, err := g.git(ctx, "-C", dir, "rev-parse", "--show-toplevel")
-	root := strings.TrimSuffix(out, "\n")
+func (g Git) Root(ctx context.Context, dir string) (string, string, string, error) {
+	code, out, err := g.git(ctx, "-C", dir, "rev-parse", "--show-toplevel", "--show-prefix")
+	lines := strings.Split(out, "\n")
 	switch {
 	case err != nil:
-		return "", "", err
-	case code != 0 || root == "" || strings.Contains(root, "\n"):
-		return "", "", fmt.Errorf("git: %s is in no working tree of a clone", dir)
+		return "", "", "", err
+	case code != 0 || len(lines) != 3 || lines[0] == "" || lines[2] != "":
+		return "", "", "", fmt.Errorf("git: %s is in no working tree of a clone", dir)
 	}
-	common, err := g.Common(root)
-	return root, common, err
+	common, err := g.Common(lines[0])
+	return lines[0], strings.TrimSuffix(lines[1], "/"), common, err
 }
 
 // Common reads the common directory from what git keeps at the root, with no link in its path. In a clone's first

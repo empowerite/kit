@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 
@@ -25,13 +26,14 @@ type Manager struct {
 // Where mise's files stand, and their names there: at the root and in .config/, mise.toml and its forms, such as
 // .mise.toml, mise.local.toml, and mise.ci.toml for MISE_ENV=ci, with the lock beside each; in mise/, .mise/, and
 // .config/mise/, config.toml and mise.toml and their forms; in their conf.d/, each .toml, and a folder's mise.toml.
-// Names are matched in any case, since a file system that ignores case gives MISE.toml to mise as mise.toml; and a
-// MISE_ENV is a plain word, so no name of mise's holds a space or a line's end.
+// Names are matched in any case, since a file system that ignores case gives MISE.toml to mise as mise.toml. A
+// .miserc.toml, and its forms, can name other files for mise to read, so kit reads no clone that holds one.
 var (
-	miseNamed  = regexp.MustCompile(`(?i)^\.?mise(\.[a-z0-9_-]+)*\.(toml|lock)$`)
-	miseInDir  = regexp.MustCompile(`(?i)^(config|mise)(\.[a-z0-9_-]+)*\.(toml|lock)$`)
-	miseConfD  = regexp.MustCompile(`(?i)^[^\s/]+\.toml$`)
-	miseFolder = regexp.MustCompile(`(?i)^mise(\.[a-z0-9_-]+)*\.toml$`)
+	miseNamed  = regexp.MustCompile(`(?i)^\.?mise(\.[^.]+)*\.(toml|lock)$`)
+	miseInDir  = regexp.MustCompile(`(?i)^(config|mise)(\.[^.]+)*\.(toml|lock)$`)
+	miseConfD  = regexp.MustCompile(`(?i)\.toml$`)
+	miseFolder = regexp.MustCompile(`(?i)^mise(\.[^.]+)*\.toml$`)
+	miseRC     = regexp.MustCompile(`(?i)^\.?miserc(\.[^.]+)*\.toml$`)
 	miseDirs   = []struct {
 		dir   string
 		names *regexp.Regexp
@@ -65,7 +67,14 @@ func miseFilesIn(files ports.Files, root string) ([]string, error) {
 		}
 		for _, name := range names {
 			rel := path.Join(at.dir, name)
+			if miseRC.MatchString(name) {
+				return nil, fmt.Errorf("kit does not read a clone that holds %q, which can name other files for mise to "+
+					"read, so kit cannot tell which tools mise runs", rel)
+			}
 			if at.names.MatchString(name) {
+				if err := plain(rel); err != nil {
+					return nil, err
+				}
 				found = append(found, rel)
 				continue
 			}
@@ -77,9 +86,13 @@ func miseFilesIn(files ports.Files, root string) ([]string, error) {
 				return nil, err
 			}
 			for _, name := range inner {
-				if miseFolder.MatchString(name) {
-					found = append(found, rel+"/"+name)
+				if !miseFolder.MatchString(name) {
+					continue
 				}
+				if err := plain(rel + "/" + name); err != nil {
+					return nil, err
+				}
+				found = append(found, rel+"/"+name)
 			}
 		}
 	}
@@ -88,6 +101,15 @@ func miseFilesIn(files ports.Files, root string) ([]string, error) {
 		found = append(found, ".tool-versions")
 	}
 	return found, err
+}
+
+// plain refuses a name with a character that is not printed, such as a line's end, which could pass for other words
+// where kit shows it. kit reads no such name, so a clone cannot hide a file of mise's behind one.
+func plain(name string) error {
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("kit does not read a clone that holds %q: its name holds a character that is not printed", name)
+	}
+	return nil
 }
 
 // miseConfigs gives mise's files of configuration among its files: those that are not a lock, nor .tool-versions.

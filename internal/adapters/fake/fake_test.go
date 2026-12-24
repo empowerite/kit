@@ -201,7 +201,7 @@ func TestTheOthersSayWhatTheyAreSetTo(t *testing.T) {
 		t.Errorf("Clock.Now = %v; want %v", got, at)
 	}
 	g := &Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{"a": true}}
-	if root, common, err := g.Root(ctx, "/r/x"); root != "/r" || common != "/r/.git" || err != nil {
+	if root, _, common, err := g.Root(ctx, "/r/x"); root != "/r" || common != "/r/.git" || err != nil {
 		t.Errorf("Git.Root = %s, %s, %v", root, common, err)
 	}
 	if yes, _ := g.Tracked(ctx, "/r", "a"); !yes {

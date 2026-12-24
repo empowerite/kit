@@ -471,21 +471,39 @@ func TestToolsListsTheToolsOfEachFileOfMises(t *testing.T) {
 	}
 }
 
-func TestMiseFilesAreFoundInAnyCaseAndOnlyByPlainNames(t *testing.T) {
+func TestMiseFilesAreFoundInAnyCaseAndByAnyName(t *testing.T) {
 	// A file system that ignores case gives MISE.toml to mise as mise.toml, so kit takes it as mise's too.
 	d, _ := desk(t)
 	for _, name := range []string{"MISE.toml", ".Mise.Local.TOML", ".config/Mise.CI.toml", "mise/CONFIG.toml",
-		".config/mise/conf.d/A.TOML", "mise.a b.toml", "mise.a\nb.toml", ".config/mise/conf.d/a b.toml"} {
+		".config/mise/conf.d/A.TOML", "mise.a b.toml", ".config/mise/conf.d/a b.toml", "mise/conf.d/x/Mise.toml",
+		"mise/conf.d/x/other.toml", "notes\nmise.txt"} {
 		d.Files.Write("/r/"+name, nil, 0o644)
 	}
 	got, err := miseFilesIn(d.Files, "/r")
-	want := []string{".Mise.Local.TOML", "MISE.toml", ".config/Mise.CI.toml", "mise/CONFIG.toml", ".config/mise/conf.d/A.TOML"}
+	want := []string{".Mise.Local.TOML", "MISE.toml", "mise.a b.toml", ".config/Mise.CI.toml", "mise/CONFIG.toml",
+		"mise/conf.d/x/Mise.toml", ".config/mise/conf.d/A.TOML", ".config/mise/conf.d/a b.toml"}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("miseFilesIn = %q, %v; want %q", got, err, want)
 	}
 	if !local(".Mise.Local.TOML") || local("MISE.toml") || !envOf(".config/Mise.CI.toml") || envOf("mise.local.toml") ||
 		envOf(".config/mise/conf.d/a.ci.toml") || !reflect.DeepEqual(miseConfigs(got), got) {
 		t.Error("local, envOf, or miseConfigs judges a name by its case")
+	}
+}
+
+func TestKitReadsNoCloneWhoseFilesOfMisesItCannotTellApart(t *testing.T) {
+	for name, said := range map[string]string{
+		"mise.a\nb.toml":                   "its name holds a character that is not printed",
+		"mise/conf.d/x\ty/mise.toml":       "its name holds a character that is not printed",
+		".miserc.toml":                     "which can name other files for mise to read",
+		".config/MiseRC.Local.toml":        "which can name other files for mise to read",
+		".config/mise/conf.d/.miserc.toml": "which can name other files for mise to read",
+	} {
+		d, _ := desk(t)
+		d.Files.Write("/r/"+name, nil, 0o644)
+		if _, err := miseFilesIn(d.Files, "/r"); err == nil || !strings.Contains(err.Error(), said) {
+			t.Errorf("with %q, miseFilesIn gave %v; want an error that says %q", name, err, said)
+		}
 	}
 }
 

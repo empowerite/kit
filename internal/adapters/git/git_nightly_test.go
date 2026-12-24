@@ -45,9 +45,19 @@ func TestGitFindsTheRootAndWhatItTracksForReal(t *testing.T) {
 		t.Fatalf("git add: %v: %s", err, out)
 	}
 	g := New(machine{})
-	root, common, err := g.Root(ctx, dir+"/wt")
-	if root != dir+"/wt" || common != dir+"/.git" || err != nil {
-		t.Errorf("Root = %s, %s, %v; want the worktree and the clone's .git", root, common, err)
+	root, below, common, err := g.Root(ctx, dir+"/wt")
+	if root != dir+"/wt" || below != "" || common != dir+"/.git" || err != nil {
+		t.Errorf("Root = %s, %s, %s, %v; want the worktree and the clone's .git", root, below, common, err)
+	}
+	// However the folder is spelled, git gives it by its path from the root.
+	if err := os.MkdirAll(dir+"/wt/Sub/Deeper", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/wt/Sub", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, below, _, err := g.Root(ctx, dir+"/link/Deeper"); below != "Sub/Deeper" || err != nil {
+		t.Errorf("Root through a link gave %q, %v; want Sub/Deeper", below, err)
 	}
 	if yes, err := g.Tracked(ctx, dir, "tracked"); !yes || err != nil {
 		t.Errorf("Tracked(tracked) = %v, %v; want true", yes, err)
@@ -62,7 +72,7 @@ func TestGitFindsTheRootAndWhatItTracksForReal(t *testing.T) {
 			t.Errorf("Common(%s) = %s; git says %s (%v)", root, common, out, err)
 		}
 	}
-	if _, _, err := g.Root(ctx, "/"); err == nil {
+	if _, _, _, err := g.Root(ctx, "/"); err == nil {
 		t.Error("Root of / gave no error")
 	}
 }

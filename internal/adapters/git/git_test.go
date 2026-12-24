@@ -57,12 +57,12 @@ func clone(t *testing.T) string {
 
 func TestRootGivesTheWorkingTreeAndTheCommonDirectory(t *testing.T) {
 	dir := clone(t)
-	p := answering(func([]string) (string, int, error) { return dir + "/r/wt x\n", 0, nil })
-	root, common, err := New(p).Root(ctx, dir+"/r/wt x/internal")
-	if root != dir+"/r/wt x" || common != dir+"/r/.git" || err != nil {
-		t.Errorf("Root = %s, %s, %v; want the worktree and the clone's .git", root, common, err)
+	p := answering(func([]string) (string, int, error) { return dir + "/r/wt x\ninternal/\n", 0, nil })
+	root, below, common, err := New(p).Root(ctx, dir+"/r/wt x/internal")
+	if root != dir+"/r/wt x" || below != "internal" || common != dir+"/r/.git" || err != nil {
+		t.Errorf("Root = %s, %s, %s, %v; want the worktree, internal, and the clone's .git", root, below, common, err)
 	}
-	want := []string{"-C", dir + "/r/wt x/internal", "rev-parse", "--show-toplevel"}
+	want := []string{"-C", dir + "/r/wt x/internal", "rev-parse", "--show-toplevel", "--show-prefix"}
 	if p.Runs[0].Path != "git" || !reflect.DeepEqual(p.Runs[0].Args, want) {
 		t.Errorf("Root ran %s %q; want git %q", p.Runs[0].Path, p.Runs[0].Args, want)
 	}
@@ -105,10 +105,13 @@ func TestRootSaysWhatGitSaidWhereItIsNoClone(t *testing.T) {
 	for _, p := range []*fake.Processes{
 		answering(func([]string) (string, int, error) { return "", 128, nil }),
 		answering(func([]string) (string, int, error) { return "", -1, errors.New("git: not found") }),
-		answering(func([]string) (string, int, error) { return "two\nlines\n", 0, nil }),
-		answering(func([]string) (string, int, error) { return "/no/clone/here\n", 0, nil }),
+		answering(func([]string) (string, int, error) { return "/a\nroot\nwith a line's end\n", 0, nil }),
+		answering(func([]string) (string, int, error) { return "/r\n", 0, nil }),
+		answering(func([]string) (string, int, error) { return "\n\n", 0, nil }),
+		answering(func([]string) (string, int, error) { return "/r\nno end", 0, nil }),
+		answering(func([]string) (string, int, error) { return "/no/clone/here\n\n", 0, nil }),
 	} {
-		if _, _, err := New(p).Root(ctx, "/tmp"); err == nil || !strings.HasPrefix(err.Error(), "git: ") {
+		if _, _, _, err := New(p).Root(ctx, "/tmp"); err == nil || !strings.HasPrefix(err.Error(), "git: ") {
 			t.Errorf("Root gave the error %v; want one that begins git:", err)
 		}
 	}

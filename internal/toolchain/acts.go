@@ -35,6 +35,7 @@ type Desk struct {
 // Repo is a repository as kit reads it: its root, the clone's common directory, its kit.yml, and its kit.lock.
 type Repo struct {
 	Root, Common string
+	Below        string // the folder the desk is in, by its path from the root, or "" at the root
 	KitYML       string // its text, or "" where there is none
 	KitLock      []byte // its text, or nil where there is none
 	Pins         []Pin
@@ -52,12 +53,12 @@ func read(files ports.Files, path string) ([]byte, error) {
 
 // Open finds the repository that holds the desk's directory, and reads its pins and its lock.
 func Open(ctx context.Context, d Desk) (Repo, error) {
-	root, common, err := d.Git.Root(ctx, d.Dir)
+	root, below, common, err := d.Git.Root(ctx, d.Dir)
 	if err != nil {
 		return Repo{}, err
 	}
 	r, err := openAt(d, root)
-	r.Common = common
+	r.Common, r.Below = common, below
 	return r, err
 }
 

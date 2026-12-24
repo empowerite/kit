@@ -233,7 +233,7 @@ func TestTrustCoversEveryFileMiseReadsFromTheClone(t *testing.T) {
 func TestTrustCoversMisesFilesInEachFolderBetweenTheRootAndWhereKitRuns(t *testing.T) {
 	d := pinned(t)
 	d.Once = false
-	d.Dir = "/r/sub/deeper"
+	d.Git.(*fake.Git).Below = "sub/deeper"
 	trust(t, d)
 	for _, name := range []string{"/r/sub/mise.toml", "/r/sub/deeper/.config/mise.toml"} {
 		d.Files.Write(name, []byte("[tools]\n\"ubi:someone/else\" = \"1\"\n"), 0o644)
@@ -248,12 +248,12 @@ func TestTrustCoversMisesFilesInEachFolderBetweenTheRootAndWhereKitRuns(t *testi
 		t.Errorf("TrustPlan said %q; want the folder's file named by its path from the root", changes)
 	}
 	// A folder elsewhere in the clone is not where mise reads from, here.
-	d.Dir = "/r"
+	d.Git.(*fake.Git).Below = ""
 	d.Files.Write("/r/other/mise.toml", []byte("[tools]\n"), 0o644)
 	if _, changes, _ = TrustPlan(ctx, d, open(t, d)); slices.ContainsFunc(changes, func(c string) bool { return strings.HasPrefix(c, "other/") }) {
 		t.Errorf("TrustPlan from the root said %q; want nothing of other/", changes)
 	}
-	d.Dir = "/r/sub"
+	d.Git.(*fake.Git).Below = "sub"
 	d.Files.(*fake.Files).Fail["list /r/sub"] = errors.New("broken")
 	d.Files.(*fake.Files).Fail["stat /r/sub"] = errors.New("broken")
 	if err := Allowed(ctx, d, open(t, d)); err == nil {

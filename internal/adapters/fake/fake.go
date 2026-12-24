@@ -264,13 +264,14 @@ func (c *Clock) Now() time.Time { return c.T }
 // Roots gives the common directory of each other working tree's root it knows.
 type Git struct {
 	RootDir, CommonDir string
+	Below              string // the folder the desk is in, by its path from RootDir
 	Roots              map[string]string
 	Tracks             map[string]bool
 	Err                error
 }
 
-func (g *Git) Root(context.Context, string) (string, string, error) {
-	return g.RootDir, g.CommonDir, g.Err
+func (g *Git) Root(context.Context, string) (string, string, string, error) {
+	return g.RootDir, g.Below, g.CommonDir, g.Err
 }
 
 func (g *Git) Common(root string) (string, error) {

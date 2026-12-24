@@ -26,8 +26,8 @@ var kits = []string{"kit.yml", "kit.lock", ".envrc"}
 func covers(d Desk, r Repo) ([]string, error) {
 	names := slices.Clone(kits)
 	dirs := []string{""}
-	if below, ok := strings.CutPrefix(d.Dir, r.Root+"/"); ok {
-		parts := strings.Split(below, "/")
+	if r.Below != "" {
+		parts := strings.Split(r.Below, "/")
 		for i := range parts {
 			dirs = append(dirs, strings.Join(parts[:i+1], "/"))
 		}

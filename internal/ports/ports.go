@@ -34,9 +34,9 @@ type Clock interface {
 
 // Git is what kit asks of git.
 type Git interface {
-	// Root gives the root of the working tree that holds dir, and the clone's common directory, which every worktree
-	// of the clone shares.
-	Root(ctx context.Context, dir string) (root, common string, err error)
+	// Root gives the root of the working tree that holds dir, the folder dir is by its path from the root, "" at the
+	// root itself, and the clone's common directory, which every worktree of the clone shares.
+	Root(ctx context.Context, dir string) (root, below, common string, err error)
 	// Common gives the common directory of the clone whose working tree has its root at root, as Root gives it, from
 	// the files git keeps there, without starting git.
 	Common(root string) (string, error)
