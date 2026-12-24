@@ -17,7 +17,7 @@ func worksDesk() (works.Desk, *fake.Git) {
 	g := fake.NewClone("/r", "https://github.com/o/r.git").Work("1-done", "c1", "/r/worktrees/1-done").
 		Work("2-open", "c2", "/r/worktrees/2-open")
 	c := (&fake.Changes{}).Put("o/r", "1-done", 1, "merged", "c1").Put("o/r", "2-open", 2, "open", "c2")
-	return works.Desk{Dir: "/r", Git: g, Changes: c}, g
+	return works.Desk{Dir: "/r", Files: fake.NewFiles(), Git: g, Changes: c}, g
 }
 
 func runWorks(t *testing.T, d works.Desk, err error, args ...string) (int, string, string) {

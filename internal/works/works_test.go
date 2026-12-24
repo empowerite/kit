@@ -29,7 +29,8 @@ func world() (Desk, *fake.Git, *fake.Changes) {
 			"pushed": "c6x", "gone": "c7", "locked": "c8", "none": "c9", "bare": "c10", "ignored": "c11"},
 		Dirt: map[string]bool{"/r/worktrees/dirty": true}, Kept: map[string]bool{"c6x": true},
 		// What kit places in .kit/ is no one's work; an .env may be.
-		Ignores:  map[string][]string{"/r/worktrees/merged": {".kit/bin/shellcheck"}, "/r/worktrees/ignored": {".kit/env", ".env"}},
+		Ignores: map[string][]string{"/r/worktrees/merged": {".kit/.gitignore", ".kit/bin/shellcheck"},
+			"/r/worktrees/ignored": {".kit/.gitignore", ".kit/env", ".kit/mine"}},
 		Remotes:  map[string]string{"origin": "git@github.com:o/r.git"},
 		Defaults: map[string]string{"origin": "main"}, Tracking: map[string]string{"origin/main": "m2"},
 		Fails: map[string]error{}}
@@ -42,7 +43,11 @@ func world() (Desk, *fake.Git, *fake.Changes) {
 		"o/r unpushed": change(5, "merged", "c5"), "o/r pushed": change(6, "merged", "c6"), "o/r gone": change(7, "merged", "c7"),
 		"o/r locked": change(8, "merged", "c8"), "o/r bare": change(10, "closed", "c10"), "o/r ignored": change(11, "merged", "c11"),
 	}}
-	return Desk{Dir: "/r", Git: g, Changes: c}, g, c
+	files := fake.NewFiles()
+	for _, tree := range []string{"merged", "ignored"} {
+		files.Write("/r/worktrees/"+tree+"/.kit/.gitignore", []byte("/.gitignore\n/bin/shellcheck\n/env\n"), 0o444)
+	}
+	return Desk{Dir: "/r", Files: files, Git: g, Changes: c}, g, c
 }
 
 func does(p plan.Plan) []string {
@@ -135,11 +140,22 @@ func TestTidyAsksGitHubOfTheRepositoryOriginFetchesFrom(t *testing.T) {
 	if _, _, err := Tidy(ctx, d); err == nil || !strings.Contains(err.Error(), "origin fetches from /r/origin.git") {
 		t.Errorf("Tidy where origin is not GitHub gave %v", err)
 	}
-	// An address of https can hold a token, which kit does not say.
+	// An address of https can hold a token, which kit does not say, even where no parser of addresses takes it.
 	g.Remotes["origin"] = "https://x-access-token:ghp_secret@gitlab.com/o/r.git"
 	if _, _, err := Tidy(ctx, d); err == nil || strings.Contains(err.Error(), "secret") ||
 		!strings.Contains(err.Error(), "https://gitlab.com/o/r.git") {
 		t.Errorf("Tidy where origin holds a token gave %v", err)
+	}
+	for address, want := range map[string]string{
+		"https://u:p%zz/#?@gitlab.com/o/r.git": "https://gitlab.com/o/r.git",
+		"https://gitlab.com/o/r.git?token=s":   "https://gitlab.com/o/r.git",
+		"https://gitlab.com/o/r.git#s":         "https://gitlab.com/o/r.git",
+		"git@gitlab.com:o/r.git":               "git@gitlab.com:o/r.git",
+		"/r/origin.git":                        "/r/origin.git",
+	} {
+		if got := redacted(address); got != want {
+			t.Errorf("redacted(%q) = %q; want %q", address, got, want)
+		}
 	}
 }
 

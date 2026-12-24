@@ -71,7 +71,7 @@ func desk() (toolchain.Desk, error) {
 // worksDesk gives the machine kit runs on, as tidying its works sees it.
 func worksDesk() (works.Desk, error) {
 	d, err := desk()
-	return works.Desk{Dir: d.Dir, Git: d.Git, Changes: github.NewChanges(token(), nil)}, err
+	return works.Desk{Dir: d.Dir, Files: d.Files, Git: d.Git, Changes: github.NewChanges(token(), nil)}, err
 }
 
 func main() {

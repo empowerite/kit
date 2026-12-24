@@ -186,7 +186,7 @@ func TestDeskIsTheRealMachine(t *testing.T) {
 
 func TestTheWorksDeskIsTheRealMachine(t *testing.T) {
 	d, err := worksDesk()
-	if err != nil || d.Dir == "" || d.Git == nil || d.Changes == nil {
+	if err != nil || d.Dir == "" || d.Files == nil || d.Git == nil || d.Changes == nil {
 		t.Errorf("worksDesk() = %+v, %v; want git and the forge wired", d, err)
 	}
 	for _, env := range [][2]string{{"", ""}, {"", "b"}, {"a", "b"}} {

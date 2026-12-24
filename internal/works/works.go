@@ -9,7 +9,6 @@ package works
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,9 +17,11 @@ import (
 	"github.com/empowerite/kit/internal/ports"
 )
 
-// Desk is the machine kit runs on, as tidying sees it: the folder kit runs in, its git, and the forge's changes.
+// Desk is the machine kit runs on, as tidying sees it: the folder kit runs in, its files, its git, and the forge's
+// changes.
 type Desk struct {
 	Dir     string
+	Files   ports.Files
 	Git     ports.Git
 	Changes ports.Changes
 }
@@ -42,11 +43,17 @@ const remote = "origin"
 // scp-like, with or without .git.
 var github = regexp.MustCompile(`^(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?/?$`)
 
-// redacted gives an address with no name or token in it, since an address of https can hold a token.
+// redacted gives an address with no name or token in it, since an address of https can hold a token before its
+// host, or in its query: it drops what stands between :// and the last @, and all from a ? or a #. It reads the
+// address as text, since a token can hold what no parser of addresses takes.
 func redacted(address string) string {
-	if u, err := url.Parse(address); err == nil && u.User != nil {
-		u.User = nil
-		return u.String()
+	if scheme := strings.Index(address, "://"); scheme >= 0 {
+		if at := strings.LastIndex(address, "@"); at > scheme {
+			address = address[:scheme+3] + address[at+1:]
+		}
+	}
+	if at := strings.IndexAny(address, "?#"); at >= 0 {
+		address = address[:at]
 	}
 	return address
 }
@@ -116,7 +123,7 @@ func Tidy(ctx context.Context, d Desk) (plan.Plan, []Kept, error) {
 		}
 		said := fmt.Sprintf("whose change #%d %s", change.Number, change.State)
 		if tree != nil && !tree.Gone {
-			p.Operations = append(p.Operations, plan.RemoveWorktree(d.Git, home, *tree, path, said))
+			p.Operations = append(p.Operations, plan.RemoveWorktree(d.Git, d.Files, home, *tree, path, said))
 		}
 		p.Operations = append(p.Operations, plan.DeleteBranch(d.Git, home, b.Name, b.Tip, heads, said))
 	}
@@ -157,9 +164,8 @@ func judge(ctx context.Context, d Desk, repo string, b ports.Branch, tree *ports
 		if err != nil || dirty {
 			return "dirty", ports.Change{}, nil, err
 		}
-		// git removes a clean tree's ignored files with it, and kit places again only what it places in .kit/.
-		ignored, err := d.Git.Ignored(ctx, tree.Path)
-		if err != nil || slices.ContainsFunc(ignored, func(f string) bool { return !strings.HasPrefix(f, ".kit/") }) {
+		unplaced, err := plan.Unplaced(ctx, d.Files, d.Git, tree.Path)
+		if err != nil || len(unplaced) > 0 {
 			return "ignored", ports.Change{}, nil, err
 		}
 	}

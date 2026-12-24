@@ -26,7 +26,7 @@ func sweep(g *fake.Git) Plan {
 	return Plan{Act: "tidy", Operations: []Operation{
 		Fetch(g, "/r", "origin"),
 		PruneWorktrees(g, "/r"),
-		RemoveWorktree(g, "/r", tree, "w", "whose change #1 merged"),
+		RemoveWorktree(g, fake.NewFiles(), "/r", tree, "w", "whose change #1 merged"),
 		DeleteBranch(g, "/r", "w", "b", nil, "whose change #1 merged"),
 		DeleteBranch(g, "/r", "g", "g", []string{"g"}, "whose change #2 closed"),
 		FastForward(g, "/r", "main", "origin/main", true),
@@ -138,7 +138,7 @@ func TestACommandQuotesAPathAShellWouldTakeApart(t *testing.T) {
 		}
 	}
 	tree := ports.Worktree{Path: "/r/w x", Branch: "w"}
-	if s := RemoveWorktree(clone(), "/r", tree, "w x", "").Step(); s.Command != "git worktree remove '/r/w x'" || s.Undo != "git worktree add '/r/w x' w" {
+	if s := RemoveWorktree(clone(), fake.NewFiles(), "/r", tree, "w x", "").Step(); s.Command != "git worktree remove '/r/w x'" || s.Undo != "git worktree add '/r/w x' w" {
 		t.Errorf("the step of a tree whose path holds a space is %+v", s)
 	}
 	// git allows a branch's name that a shell would run.
@@ -149,5 +149,30 @@ func TestACommandQuotesAPathAShellWouldTakeApart(t *testing.T) {
 	}
 	if s := FastForward(clone(), "/r", odd, "origin/"+odd, false).Step(); s.Command != "git fetch . 'refs/remotes/origin/x;$(touch y):refs/heads/x;$(touch y)'" {
 		t.Errorf("the fast-forward of a branch whose name a shell would run is %+v", s)
+	}
+}
+
+func TestATreeIsRemovedOnlyWhileItHoldsNoIgnoredFileKitDidNotPlace(t *testing.T) {
+	g := clone()
+	files := fake.NewFiles()
+	files.Write("/r/w/.kit/.gitignore", []byte("/.gitignore\n/bin/x\n"), 0o444)
+	g.Ignores = map[string][]string{"/r/w": {".kit/.gitignore", ".kit/bin/x"}}
+	if unplaced, err := Unplaced(ctx, files, g, "/r/w"); len(unplaced) != 0 || err != nil {
+		t.Errorf("Unplaced of a tree that holds what kit placed alone = %q, %v; want none", unplaced, err)
+	}
+	// A file appears in the tree after the plan was made: the removal asks again, and keeps the tree.
+	op := RemoveWorktree(g, files, "/r", g.Trees[1], "w", "")
+	g.Ignores["/r/w"] = append(g.Ignores["/r/w"], ".kit/mine", ".env")
+	if err := op.Apply(ctx); err == nil || !strings.Contains(err.Error(), "kit keeps the worktree w: it holds files git ignores that kit did not place, such as .kit/mine") || len(g.Trees) != 3 {
+		t.Errorf("the removal of a tree with an ignored file of its own gave %v", err)
+	}
+	g.Fails["ignored /r/w"] = errors.New("broken")
+	if err := op.Apply(ctx); err == nil {
+		t.Error("the removal where git cannot say what it ignores gave no error")
+	}
+	delete(g.Fails, "ignored /r/w")
+	files.Fail["read /r/w/.kit/.gitignore"] = errors.New("unreadable")
+	if _, err := Unplaced(ctx, files, g, "/r/w"); err == nil {
+		t.Error("Unplaced where .kit/.gitignore cannot be read gave no error")
 	}
 }

@@ -29,14 +29,32 @@ func (o fetch) Step() Step {
 func (o fetch) Facts(context.Context) (string, error) { return "", nil }
 func (o fetch) Apply(ctx context.Context) error       { return o.git.Fetch(ctx, o.root, o.remote) }
 
-// RemoveWorktree removes a working tree, which git refuses where it sees a change in it; why says, in the plan,
-// why it goes. shown is its path as the plan shows it.
-func RemoveWorktree(git ports.Git, root string, tree ports.Worktree, shown, why string) Operation {
-	return removeWorktree{git, root, tree, shown, why}
+// Unplaced gives the files git ignores in the working tree at dir that kit did not place: those .kit/.gitignore
+// does not name. git removes them with a clean tree, so a tree that holds one is someone's work.
+func Unplaced(ctx context.Context, files ports.Files, git ports.Git, dir string) ([]string, error) {
+	ignored, err := git.Ignored(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	placed, err := Placed(files, dir)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ignored, func(name string) bool {
+		kit, ok := strings.CutPrefix(name, ".kit/")
+		return ok && (kit == ".gitignore" || slices.Contains(placed, kit))
+	}), nil
+}
+
+// RemoveWorktree removes a working tree, which git refuses where it sees a change in it, and kit where it holds a
+// file git ignores that kit did not place; why says, in the plan, why it goes. shown is its path as the plan shows it.
+func RemoveWorktree(git ports.Git, files ports.Files, root string, tree ports.Worktree, shown, why string) Operation {
+	return removeWorktree{git, files, root, tree, shown, why}
 }
 
 type removeWorktree struct {
 	git        ports.Git
+	files      ports.Files
 	root       string
 	tree       ports.Worktree
 	shown, why string
@@ -67,7 +85,16 @@ func (o removeWorktree) Facts(ctx context.Context) (string, error) {
 		ignored), err
 }
 
+// Apply asks again, at the moment it removes the tree, for the files git ignores in it that kit did not place.
 func (o removeWorktree) Apply(ctx context.Context) error {
+	unplaced, err := Unplaced(ctx, o.files, o.git, o.tree.Path)
+	switch {
+	case err != nil:
+		return err
+	case len(unplaced) > 0:
+		return fmt.Errorf("kit keeps the worktree %s: it holds files git ignores that kit did not place, such as %s",
+			o.shown, unplaced[0])
+	}
 	return o.git.RemoveWorktree(ctx, o.root, o.tree.Path)
 }
 
