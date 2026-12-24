@@ -4,7 +4,8 @@
 // and nothing has changed yet. A person approves the plan with proof of presence, bound to the plan's hash, which
 // covers the facts each step depends on. Apply refuses when those facts changed since, and stops at a step that
 // fails, saying which steps are done and which are not. A plan whose steps only place what kit owns, and change
-// nothing that git sees, is hydrated with no approval.
+// nothing that git sees, is hydrated with no approval. A plan whose every step cannot lose work is approved by the
+// plan alone, with no proof of presence.
 package plan
 
 import (
@@ -14,17 +15,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/empowerite/kit/internal/ports"
 )
 
 // Step is what a plan shows of one operation.
 type Step struct {
-	System   string   `json:"system"` // "files", ".kit", "cache", or "trust"
+	System   string   `json:"system"` // "files", ".kit", "cache", "trust", or "git"
 	Does     string   `json:"does"`
 	Command  string   `json:"command,omitempty"` // the command line that does the same, where there is one
 	Undoable bool     `json:"undoable"`
+	Undo     string   `json:"undo,omitempty"`     // the command line that undoes it, where kit knows one
 	Hydrates bool     `json:"hydrates,omitempty"` // it places only what kit owns, and changes nothing git sees
+	Lossless bool     `json:"lossless,omitempty"` // it cannot lose work: it refuses whatever would
 	Detail   []string `json:"detail,omitempty"`   // what the step changes, line by line, as the plan shows it
 }
 
@@ -107,6 +111,18 @@ func Approve(ctx context.Context, p Plan, presence ports.Presence) (Approval, er
 	return Approval{h, proof}, nil
 }
 
+// Accept approves a plan whose every step cannot lose work, by the plan alone: such a plan needs no proof that the
+// person is there, as the owner ruled. A plan with any other step needs the person's approval.
+func Accept(ctx context.Context, p Plan) (Approval, error) {
+	for _, s := range p.steps() {
+		if !s.Lossless {
+			return Approval{}, fmt.Errorf("kit %s can lose work (%s), so it needs the person's approval", p.Act, s.Does)
+		}
+	}
+	h, err := p.Hash(ctx)
+	return Approval{h, ports.Proof{Kind: "plan"}}, err
+}
+
 // Apply runs an approved plan's steps in order. It refuses a plan whose facts changed since it was approved, and stops
 // at the first step that fails.
 func Apply(ctx context.Context, p Plan, a Approval) Result {
@@ -173,6 +189,18 @@ func PrintResult(w io.Writer, r Result) {
 	}
 	for _, s := range r.NotDone {
 		fmt.Fprintf(w, "  not done  %-*s  %s\n", width, s.System, s.Does)
+	}
+	// The last step done is the first undone.
+	said := false
+	for _, s := range slices.Backward(r.Done) {
+		if s.Undo == "" {
+			continue
+		}
+		if !said {
+			fmt.Fprintln(w, "To undo what was done:")
+			said = true
+		}
+		fmt.Fprintf(w, "  %s\n", s.Undo)
 	}
 	if r.Err != nil {
 		fmt.Fprintf(w, "kit: %v\n", r.Err)
