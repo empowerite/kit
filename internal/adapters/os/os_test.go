@@ -131,25 +131,16 @@ func TestMachineSaysWhereKitRuns(t *testing.T) {
 	if p := m.Platform(); !strings.Contains(p, "/") {
 		t.Errorf("Platform = %q", p)
 	}
-	// No variable of the environment moves the state: it is in the home the system's user database gives.
-	dir, err := home()
-	if err != nil || dir == "" {
-		t.Fatalf("the system's user database gives %q, %v as the home of who runs the test", dir, err)
-	}
 	t.Setenv("XDG_STATE_HOME", "/state")
 	t.Setenv("HOME", "/home/a")
-	if s, err := m.State(); s != dir+"/.local/state/kit" || err != nil {
-		t.Errorf("State = %q, %v; want %s/.local/state/kit", s, err, dir)
+	if s, err := m.State(); s != "/state/kit" || err != nil {
+		t.Errorf("State = %q, %v; want /state/kit", s, err)
 	}
-	if _, err := homeOf(nil, errors.New("unknown userid")); err == nil {
-		t.Error("homeOf an account the user database does not know gave no error")
-	}
-	for _, lookup := range []func() (string, error){
-		func() (string, error) { return "", errors.New("unknown userid") },
-		func() (string, error) { return "", nil },
-	} {
-		if _, err := (Machine{home: lookup}).State(); err == nil || !strings.Contains(err.Error(), "account's home") {
-			t.Errorf("State with no home in the user database gave %v", err)
+	// A relative XDG_STATE_HOME counts for nothing, as the XDG convention says.
+	for _, dir := range []string{"", "state"} {
+		t.Setenv("XDG_STATE_HOME", dir)
+		if s, err := m.State(); s != "/home/a/.local/state/kit" || err != nil {
+			t.Errorf("with XDG_STATE_HOME=%q, State = %q, %v; want under HOME", dir, s, err)
 		}
 	}
 	t.Setenv("XDG_CACHE_HOME", "/cache")
@@ -160,6 +151,9 @@ func TestMachineSaysWhereKitRuns(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", "")
 	if _, err := m.Cache(); err == nil {
 		t.Error("Cache with no HOME gave no error")
+	}
+	if _, err := m.State(); err == nil {
+		t.Error("State with no HOME gave no error")
 	}
 	if kit, err := m.Executable(); kit == "" || err != nil {
 		t.Errorf("Executable = %q, %v", kit, err)

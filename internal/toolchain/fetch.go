@@ -224,7 +224,8 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		return "", err
 	}
 	dir, program := programOf(cache, f)
-	body, err := d.Files.Read(program)
+	record := cache + "/checked/" + hexOf(f.ProgramDigest)
+	stamp, err := d.Files.Stamp(program)
 	if errors.Is(err, fs.ErrNotExist) {
 		var p plan.Plan
 		if p, err = Fetch(ctx, d, r); err == nil {
@@ -233,8 +234,15 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		body, err = d.Files.Read(program)
+		stamp, err = d.Files.Stamp(program)
 	}
+	if err != nil {
+		return "", err
+	}
+	if seen, _ := d.Files.Read(record); string(seen) == stamped(program, stamp) {
+		return program, nil
+	}
+	body, err := d.Files.Read(program)
 	if err != nil {
 		return "", err
 	}
@@ -242,8 +250,21 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		return "", fmt.Errorf("%s is not the program kit.lock names: its digest is %s, and kit.lock names %s. "+
 			"Something changed the cache: remove %s, and kit fetches it again", program, got, f.ProgramDigest, dir)
 	}
+	// The stamp was taken before the program was read, so a change since then makes it another stamp. A stamp that
+	// is new is not kept, since a coarse clock can stamp two changes within one tick alike. And kit keeps a stamp
+	// only to save the next hash: where it cannot, the next run hashes the program again.
+	if d.Clock.Now().Sub(stamp.Changed) >= settled {
+		_ = d.Files.Write(record, []byte(stamped(program, stamp)), 0o644)
+	}
 	return program, nil
 }
+
+// settled is how long since a program last changed before kit keeps its stamp, and hashes it no more while the
+// stamp holds.
+const settled = 2 * time.Second
+
+// stamped is what kit keeps of a program once it holds the digest the lock names: its path, and its stamp.
+func stamped(program string, s ports.Stamp) string { return program + "\n" + s.Of + "\n" }
 
 // Path gives the path of a tool's program in the cache, fetched and checked.
 func Path(ctx context.Context, d Desk, r Repo, name string) (string, error) {

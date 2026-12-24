@@ -25,6 +25,16 @@ type Files interface {
 	List(dir string) ([]string, error)
 	// Rename moves a file or a directory to a new path.
 	Rename(from, to string) error
+	// Stamp says what the system keeps of the file at path, following a link there, that any change to the file
+	// changes.
+	Stamp(path string) (Stamp, error)
+}
+
+// Stamp is what the system keeps of a file that any change to it changes: its device and inode, its size, and when
+// it was last modified and last changed. No program of the person's can set a file's change time back.
+type Stamp struct {
+	Of      string    // the device, inode, size, and both times, in one string to compare
+	Changed time.Time // when the file last changed
 }
 
 // Clock is the time.

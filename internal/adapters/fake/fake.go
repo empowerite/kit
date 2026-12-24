@@ -13,22 +13,33 @@ import (
 	"github.com/empowerite/kit/internal/ports"
 )
 
-// entry is one thing at a path of the fake files: a file, a link, or a directory, and when it was made.
+// entry is one thing at a path of the fake files: a file, a link, or a directory, when it was made, and the count
+// and the time of its last change, which its stamp gives.
 type entry struct {
-	data []byte
-	perm fs.FileMode
-	link string
-	dir  bool
-	made time.Time
+	data    []byte
+	perm    fs.FileMode
+	link    string
+	dir     bool
+	made    time.Time
+	change  int
+	changed time.Time
 }
 
 // Files is a machine's files, in memory. Fail makes an act fail: its key is the act's name and the path, as
 // "write /a/b", or a path's start followed by *, as "write /a/b.part-*", and its value is the error the act gives.
-// Now is the time each thing made is stamped with.
+// Now is the time each thing made, or changed, is stamped with.
 type Files struct {
-	at   map[string]*entry
-	Fail map[string]error
-	Now  time.Time
+	at      map[string]*entry
+	Fail    map[string]error
+	Now     time.Time
+	changes int
+}
+
+// changed marks a change to an entry, as the system's change time does: no two changes stamp it alike.
+func (f *Files) changed(e *entry) *entry {
+	f.changes++
+	e.change, e.changed = f.changes, f.Now
+	return e
 }
 
 // NewFiles gives files that hold nothing but the root.
@@ -92,10 +103,10 @@ func (f *Files) Write(name string, data []byte, perm fs.FileMode) error {
 		if e.dir || e.perm&0o200 == 0 {
 			return &fs.PathError{Op: "write", Path: name, Err: fs.ErrPermission}
 		}
-		e.data = slices.Clone(data)
+		f.changed(e).data = slices.Clone(data)
 		return nil
 	}
-	f.at[name] = &entry{data: slices.Clone(data), perm: perm, made: f.Now}
+	f.at[name] = f.changed(&entry{data: slices.Clone(data), perm: perm, made: f.Now})
 	return nil
 }
 
@@ -221,7 +232,7 @@ func (f *Files) Rename(from, to string) error {
 		delete(f.at, p)
 	}
 	delete(f.at, from)
-	f.at[to] = e
+	f.at[to] = f.changed(e)
 	return nil
 }
 
@@ -233,8 +244,24 @@ func (f *Files) Chmod(name string, perm fs.FileMode) error {
 	if !ok {
 		return &fs.PathError{Op: "chmod", Path: name, Err: fs.ErrNotExist}
 	}
-	e.perm = perm
+	f.changed(e).perm = perm
 	return nil
+}
+
+func (f *Files) Stamp(name string) (ports.Stamp, error) {
+	if err := f.failing("stamp", name); err != nil {
+		return ports.Stamp{}, err
+	}
+	at := name
+	e, ok := f.at[at]
+	for ok && e.link != "" {
+		at = f.resolve(at, e.link)
+		e, ok = f.at[at]
+	}
+	if !ok {
+		return ports.Stamp{}, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrNotExist}
+	}
+	return ports.Stamp{Of: fmt.Sprintf("%s %d %d", at, len(e.data), e.change), Changed: e.changed}, nil
 }
 
 // Paths gives every path the files hold, but the root, sorted.

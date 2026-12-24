@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"testing"
+	"time"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
 	"github.com/empowerite/kit/internal/ports"
@@ -49,6 +50,29 @@ func contract(t *testing.T, f ports.Files, root string) {
 	if _, err := f.List(root + "/none"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("List of nothing gave %v; want fs.ErrNotExist", err)
 	}
+	// A stamp holds while nothing changes the file, through a link as well, and a change to it changes the stamp. Two
+	// changes within one tick of a coarse clock can stamp a file alike, which is why kit trusts no stamp that is new.
+	stamp := func(path string) ports.Stamp {
+		t.Helper()
+		s, err := f.Stamp(path)
+		if err != nil || s.Of == "" {
+			t.Fatalf("Stamp(%s) = %v, %v", path, s, err)
+		}
+		return s
+	}
+	must(t, f.Write(root+"/s", []byte("same"), 0o644))
+	first := stamp(root + "/s")
+	must(t, f.Link("s", root+"/to-s"))
+	if again, through := stamp(root+"/s"), stamp(root+"/to-s"); again != first || through != first {
+		t.Errorf("Stamp gave %v, then %v, and %v through a link; want %v each time", first, again, through, first)
+	}
+	must(t, f.Write(root+"/s", []byte("other"), 0o644))
+	if stamp(root+"/s").Of == first.Of {
+		t.Error("Stamp after a write is the stamp before")
+	}
+	if _, err := f.Stamp(root + "/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stamp of nothing gave %v; want fs.ErrNotExist", err)
+	}
 	must(t, f.Remove(root+"/d/file"))
 	must(t, f.Rename(root+"/d", root+"/e"))
 	if _, err := f.Stat(root + "/e/link"); err != nil {
@@ -64,3 +88,12 @@ func contract(t *testing.T, f ports.Files, root string) {
 func TestTheMachinesFilesKeepTheContract(t *testing.T) { contract(t, Files{}, t.TempDir()) }
 
 func TestTheFakesFilesKeepTheContract(t *testing.T) { contract(t, fake.NewFiles(), "/r") }
+
+func TestTheMachinesStampSaysWhenTheFileChanged(t *testing.T) {
+	dir := t.TempDir()
+	before := time.Now().Add(-time.Second)
+	must(t, Files{}.Write(dir+"/s", nil, 0o644))
+	if s, err := (Files{}).Stamp(dir + "/s"); err != nil || s.Changed.Before(before) || s.Changed.After(time.Now()) {
+		t.Errorf("Stamp = %v, %v; want it changed just now", s, err)
+	}
+}

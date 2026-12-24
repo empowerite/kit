@@ -280,3 +280,34 @@ func TestProcessesPrintWhatTheyAreSetToWithNoAnswer(t *testing.T) {
 		t.Errorf("Run with nowhere to print = %d", code)
 	}
 }
+
+func TestEachChangeToAFileChangesItsStamp(t *testing.T) {
+	f := NewFiles()
+	f.Now = time.Unix(100, 0)
+	f.Write("/a", []byte("x"), 0o644)
+	f.Link("a", "/to-a")
+	first, err := f.Stamp("/to-a")
+	if err != nil || first.Changed != f.Now {
+		t.Fatalf("Stamp through a link = %v, %v; want the file's, changed at %v", first, err, f.Now)
+	}
+	stamps := map[string]bool{first.Of: true}
+	for _, change := range []func(){
+		func() { f.Write("/a", []byte("x"), 0o644) },
+		func() { f.Chmod("/a", 0o600) },
+		func() { f.Rename("/a", "/b"); f.Rename("/b", "/a") },
+	} {
+		change()
+		s, _ := f.Stamp("/a")
+		if stamps[s.Of] {
+			t.Errorf("a change kept the stamp %q", s.Of)
+		}
+		stamps[s.Of] = true
+	}
+	if _, err := f.Stamp("/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stamp of nothing gave %v; want fs.ErrNotExist", err)
+	}
+	f.Fail["stamp /a"] = errors.New("broken")
+	if _, err := f.Stamp("/a"); err == nil {
+		t.Error("Stamp with Fail gave no error")
+	}
+}

@@ -517,3 +517,50 @@ func TestPathGivesTheProgramOnceItIsFetchedAndChecked(t *testing.T) {
 		t.Errorf("Path of a tool not pinned gave %v", err)
 	}
 }
+
+func TestAProgramIsHashedAgainOnlyOnceItsFileHasChanged(t *testing.T) {
+	d := pinned(t)
+	files := d.Files.(*fake.Files)
+	hydrate(t, d)
+	// Once a run holds the program to the lock, kit keeps its stamp, and the next run reads none of it.
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err != nil {
+		t.Fatal(err)
+	}
+	files.Fail["read "+program(t, d)] = errors.New("read again")
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err != nil {
+		t.Errorf("Path with the program's stamp kept gave %v; want no read of the program", err)
+	}
+	delete(files.Fail, "read "+program(t, d))
+	// A change to the file changes its stamp, so kit hashes the program again, and refuses it.
+	files.Chmod(program(t, d), 0o755)
+	files.Write(program(t, d), []byte("changed in the cache"), 0o755)
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || !strings.Contains(err.Error(), "is not the program kit.lock names") {
+		t.Errorf("Path of a program changed since its stamp was kept gave %v; want it refused", err)
+	}
+	// A failed stamp of the program is the run's.
+	files.Fail["stamp "+program(t, d)] = errors.New("broken")
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Errorf("Path with the program's stamp broken gave %v", err)
+	}
+}
+
+func TestANewStampIsNotKeptNorOneKitCannotWrite(t *testing.T) {
+	for _, fail := range []string{"", "write /cache/kit/checked/*"} {
+		d := pinned(t)
+		files := d.Files.(*fake.Files)
+		if fail == "" {
+			// A file changed within the last two seconds may change again within its clock's tick, and keep its stamp.
+			files.Now = d.Clock.Now().Add(-time.Second)
+		} else {
+			files.Fail[fail] = errors.New("read-only")
+		}
+		hydrate(t, d)
+		if _, err := Path(ctx, d, open(t, d), "shellcheck"); err != nil {
+			t.Fatalf("with %q, Path gave %v; want the program, its stamp not kept", fail, err)
+		}
+		files.Fail["read "+program(t, d)] = errors.New("read again")
+		if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil {
+			t.Errorf("with %q, the next Path did not read the program again", fail)
+		}
+	}
+}
