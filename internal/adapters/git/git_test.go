@@ -197,11 +197,12 @@ func TestBranchesReadsEachBranchAndItsCommit(t *testing.T) {
 	}
 }
 
-func TestDirtyAndHeldAskGitWhatItSees(t *testing.T) {
+func TestDirtyIgnoredAndHeldAskGitWhatItSees(t *testing.T) {
 	g := New(script(map[string]answer{
-		"status --porcelain -z --untracked-files=all": {"?? new\x00", 0},
-		"rev-list -n 1 aaa --not --remotes":           {"", 0},
-		"rev-list -n 1 bbb --not --remotes":           {"bbb\n", 0},
+		"ls-files --others --ignored --exclude-standard -z": {".env\x00.kit/bin/x\x00", 0},
+		"status --porcelain -z --untracked-files=all":       {"?? new\x00", 0},
+		"rev-list -n 1 aaa --not --remotes":                 {"", 0},
+		"rev-list -n 1 bbb --not --remotes":                 {"bbb\n", 0},
 	}))
 	if dirty, err := g.Dirty(ctx, "/r"); !dirty || err != nil {
 		t.Errorf("Dirty with a file git does not track = %v, %v; want true", dirty, err)
@@ -215,7 +216,14 @@ func TestDirtyAndHeldAskGitWhatItSees(t *testing.T) {
 	if held, err := g.Held(ctx, "/r", "ccc"); held || err == nil {
 		t.Errorf("Held of a commit git does not know = %v, %v; want an error", held, err)
 	}
-	clean := New(script(map[string]answer{"status --porcelain -z --untracked-files=all": {"", 0}}))
+	if files, err := g.Ignored(ctx, "/r"); !reflect.DeepEqual(files, []string{".env", ".kit/bin/x"}) || err != nil {
+		t.Errorf("Ignored = %q, %v", files, err)
+	}
+	clean := New(script(map[string]answer{"status --porcelain -z --untracked-files=all": {"", 0},
+		"ls-files --others --ignored --exclude-standard -z": {"", 0}}))
+	if files, err := clean.Ignored(ctx, "/r"); files == nil || len(files) != 0 || err != nil {
+		t.Errorf("Ignored of a tree with none = %q, %v; want none, and not nil", files, err)
+	}
 	if dirty, err := clean.Dirty(ctx, "/r"); dirty || err != nil {
 		t.Errorf("Dirty of a clean tree = %v, %v; want false", dirty, err)
 	}

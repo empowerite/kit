@@ -60,6 +60,8 @@ type Git interface {
 	// Dirty says whether git sees a change in the working tree at dir: to a file it tracks, or a file it does not
 	// track and does not ignore.
 	Dirty(ctx context.Context, dir string) (bool, error)
+	// Ignored gives the files git ignores in the working tree at dir, by their paths from its root.
+	Ignored(ctx context.Context, dir string) ([]string, error)
 	// Held says whether a remote-tracking branch holds commit, so that a remote holds it too.
 	Held(ctx context.Context, root, commit string) (bool, error)
 	// Remote gives the address the remote named remote fetches from, as the clone's config has it.

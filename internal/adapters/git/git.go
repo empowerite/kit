@@ -154,6 +154,17 @@ func (g Git) Dirty(ctx context.Context, dir string) (bool, error) {
 	return out != "", err
 }
 
+func (g Git) Ignored(ctx context.Context, dir string) ([]string, error) {
+	out, err := g.do(ctx, "-C", dir, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+	files := []string{}
+	for _, name := range strings.Split(out, "\x00") {
+		if name != "" {
+			files = append(files, name)
+		}
+	}
+	return files, err
+}
+
 // Held asks git for one commit that commit holds and no remote-tracking branch does: there is none where a remote
 // holds commit.
 func (g Git) Held(ctx context.Context, root, commit string) (bool, error) {

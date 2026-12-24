@@ -23,11 +23,13 @@ func world() (Desk, *fake.Git, *fake.Changes) {
 	g := &fake.Git{RootDir: "/r", CommonDir: "/r/.git",
 		Trees: []ports.Worktree{{Path: "/r", Head: "m", Branch: "main", Main: true},
 			tree("merged", "c1"), tree("closed", "c2"), tree("open", "c3"), tree("dirty", "c4"), tree("unpushed", "c5x"),
-			tree("pushed", "c6x"), {Path: "/elsewhere/gone", Head: "c7", Branch: "gone", Gone: true},
+			tree("pushed", "c6x"), {Path: "/elsewhere/gone", Head: "c7", Branch: "gone", Gone: true}, tree("ignored", "c11"),
 			{Path: "/r/worktrees/locked", Head: "c8", Branch: "locked", Locked: true}, tree("none", "c9")},
 		Heads: map[string]string{"main": "m", "merged": "c1", "closed": "c2", "open": "c3", "dirty": "c4", "unpushed": "c5x",
-			"pushed": "c6x", "gone": "c7", "locked": "c8", "none": "c9", "bare": "c10"},
+			"pushed": "c6x", "gone": "c7", "locked": "c8", "none": "c9", "bare": "c10", "ignored": "c11"},
 		Dirt: map[string]bool{"/r/worktrees/dirty": true}, Kept: map[string]bool{"c6x": true},
+		// What kit places in .kit/ is no one's work; an .env may be.
+		Ignores:  map[string][]string{"/r/worktrees/merged": {".kit/bin/shellcheck"}, "/r/worktrees/ignored": {".kit/env", ".env"}},
 		Remotes:  map[string]string{"origin": "git@github.com:o/r.git"},
 		Defaults: map[string]string{"origin": "main"}, Tracking: map[string]string{"origin/main": "m2"},
 		Fails: map[string]error{}}
@@ -38,7 +40,7 @@ func world() (Desk, *fake.Git, *fake.Changes) {
 		"o/r merged": change(1, "merged", "c1"), "o/r closed": change(2, "closed", "c2"),
 		"o/r open": append(change(3, "open", "c3"), change(30, "closed", "c3")...), "o/r dirty": change(4, "merged", "c4"),
 		"o/r unpushed": change(5, "merged", "c5"), "o/r pushed": change(6, "merged", "c6"), "o/r gone": change(7, "merged", "c7"),
-		"o/r locked": change(8, "merged", "c8"), "o/r bare": change(10, "closed", "c10"),
+		"o/r locked": change(8, "merged", "c8"), "o/r bare": change(10, "closed", "c10"), "o/r ignored": change(11, "merged", "c11"),
 	}}
 	return Desk{Dir: "/r", Git: g, Changes: c}, g, c
 }
@@ -74,7 +76,8 @@ func TestTidySweepsTheWorksWhoseChangeMergedOrClosedAndKeepsTheRest(t *testing.T
 	if got := does(p); !reflect.DeepEqual(got, want) {
 		t.Errorf("Tidy plans\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	wantKept := []Kept{{"dirty", "worktrees/dirty", "dirty"}, {"locked", "worktrees/locked", "locked"},
+	wantKept := []Kept{{"dirty", "worktrees/dirty", "dirty"}, {"ignored", "worktrees/ignored", "ignored"},
+		{"locked", "worktrees/locked", "locked"},
 		{"none", "worktrees/none", "no change"}, {"open", "worktrees/open", "open"},
 		{"unpushed", "worktrees/unpushed", "unpushed"}}
 	if !reflect.DeepEqual(kept, wantKept) {
@@ -84,7 +87,7 @@ func TestTidySweepsTheWorksWhoseChangeMergedOrClosedAndKeepsTheRest(t *testing.T
 	if r := plan.Apply(ctx, p, a); err != nil || r.Err != nil {
 		t.Fatalf("the sweep gave %v, %v", err, r.Err)
 	}
-	if len(g.Trees) != 6 || g.Heads["main"] != "m2" || g.Heads["merged"] != "" || g.Heads["dirty"] != "c4" {
+	if len(g.Trees) != 7 || g.Heads["main"] != "m2" || g.Heads["merged"] != "" || g.Heads["dirty"] != "c4" {
 		t.Errorf("after the sweep, git holds %+v and %+v", g.Trees, g.Heads)
 	}
 }
@@ -95,7 +98,7 @@ func TestTidyKeepsThePersonsCheckoutAndWhereKitRuns(t *testing.T) {
 	g.Trees[0].Branch = "closed"
 	g.Trees = append(g.Trees[:2], g.Trees[3:]...)
 	_, kept, err := Tidy(ctx, d)
-	if err != nil || kept[0] != (Kept{"closed", "/r", "your checkout"}) || kept[3] != (Kept{"merged", "worktrees/merged", "here"}) {
+	if err != nil || kept[0] != (Kept{"closed", "/r", "your checkout"}) || kept[4] != (Kept{"merged", "worktrees/merged", "here"}) {
 		t.Errorf("Tidy keeps %+v, %v; want the person's own checkout and the tree kit runs in", kept, err)
 	}
 }
@@ -132,6 +135,12 @@ func TestTidyAsksGitHubOfTheRepositoryOriginFetchesFrom(t *testing.T) {
 	if _, _, err := Tidy(ctx, d); err == nil || !strings.Contains(err.Error(), "origin fetches from /r/origin.git") {
 		t.Errorf("Tidy where origin is not GitHub gave %v", err)
 	}
+	// An address of https can hold a token, which kit does not say.
+	g.Remotes["origin"] = "https://x-access-token:ghp_secret@gitlab.com/o/r.git"
+	if _, _, err := Tidy(ctx, d); err == nil || strings.Contains(err.Error(), "secret") ||
+		!strings.Contains(err.Error(), "https://gitlab.com/o/r.git") {
+		t.Errorf("Tidy where origin holds a token gave %v", err)
+	}
 }
 
 func TestTidySaysWhyItCannotPlan(t *testing.T) {
@@ -143,6 +152,7 @@ func TestTidySaysWhyItCannotPlan(t *testing.T) {
 		"branches": func(g *fake.Git, _ *fake.Changes) { g.Fails["branches"] = errors.New("broken") },
 		"changes":  func(_ *fake.Git, c *fake.Changes) { c.Err = errors.New("broken") },
 		"status":   func(g *fake.Git, _ *fake.Changes) { g.Fails["status /r/worktrees/merged"] = errors.New("broken") },
+		"ignored":  func(g *fake.Git, _ *fake.Changes) { g.Fails["ignored /r/worktrees/merged"] = errors.New("broken") },
 		"held":     func(g *fake.Git, _ *fake.Changes) { g.Fails["held c6x"] = errors.New("broken") },
 	} {
 		d, g, c := world()

@@ -295,7 +295,7 @@ func (c *Clock) Now() time.Time { return c.T }
 // It knows the clone's working trees and branches too, which its acts change as git's do: Trees, and Heads, each
 // branch's commit. Dirt holds the working trees git sees a change in, Kept the commits a remote-tracking branch
 // holds, Remotes each remote's address, Tracking each remote-tracking branch's commit, as "origin/main", and Defaults
-// each remote's default branch. Fetched, where it is set, changes them as a fetch does. Did holds each act done, as
+// each remote's default branch, and Ignores the files git ignores in each working tree. Fetched, where it is set, changes them as a fetch does. Did holds each act done, as
 // "fetch origin"; Fails, keyed so, makes that act fail, and makes a read fail, as "branches", once Before, keyed so
 // too, has let it be done as many times as it says.
 type Git struct {
@@ -312,6 +312,7 @@ type Git struct {
 	Remotes  map[string]string
 	Tracking map[string]string
 	Defaults map[string]string
+	Ignores  map[string][]string
 	Fetched  func(*Git)
 	Did      []string
 	Fails    map[string]error
@@ -370,6 +371,10 @@ func (g *Git) Branches(context.Context, string) ([]ports.Branch, error) {
 
 func (g *Git) Dirty(_ context.Context, dir string) (bool, error) {
 	return g.Dirt[dir], g.read("status " + dir)
+}
+
+func (g *Git) Ignored(_ context.Context, dir string) ([]string, error) {
+	return slices.Clone(g.Ignores[dir]), g.read("ignored " + dir)
 }
 
 func (g *Git) Held(_ context.Context, _, commit string) (bool, error) {

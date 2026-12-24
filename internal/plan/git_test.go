@@ -84,6 +84,7 @@ func TestTheFactsOfASweepAreWhatItActsOn(t *testing.T) {
 		func() { g.Heads["w"] = "b2" },
 		func() { g.Heads["main"] = "a2" },
 		func() { g.Trees[2].Gone = false },
+		func() { g.Ignores = map[string][]string{"/r/w": {".env"}} },
 	} {
 		change()
 		if after := hash(t, p); after == before {
@@ -99,10 +100,12 @@ func TestTheFactsOfASweepAreWhatItActsOn(t *testing.T) {
 			t.Errorf("%s: facts of what is gone = %q, %v; want absent", o.Step().Does, facts, err)
 		}
 	}
-	g.Fails["status /r/w"] = errors.New("broken")
 	g.Trees = clone().Trees
-	if _, err := p.Operations[2].Facts(ctx); err == nil {
-		t.Error("the facts of a removal where git cannot say whether the tree is dirty gave no error")
+	for _, read := range []string{"ignored /r/w", "status /r/w"} {
+		g.Fails[read] = errors.New("broken")
+		if _, err := p.Operations[2].Facts(ctx); err == nil {
+			t.Errorf("the facts of a removal where git fails at %s gave no error", read)
+		}
 	}
 	g.Fails["worktrees"] = errors.New("broken")
 	if _, err := p.Operations[2].Facts(ctx); err == nil {
@@ -128,7 +131,8 @@ func TestABranchIsDeletedOnlyWhileARemoteHoldsItsCommit(t *testing.T) {
 }
 
 func TestACommandQuotesAPathAShellWouldTakeApart(t *testing.T) {
-	for path, want := range map[string]string{"/r/w-1.x_y": "/r/w-1.x_y", "/r/w x": "'/r/w x'", "/r/it's": `'/r/it'\''s'`, "": "''"} {
+	for path, want := range map[string]string{"/r/w-1.x_y": "/r/w-1.x_y", "/r/w x": "'/r/w x'", "/r/it's": `'/r/it'\''s'`, "": "''",
+		"a;$(rm -rf ~)`x`": "'a;$(rm -rf ~)`x`'", "origin/main": "origin/main"} {
 		if got := quoted(path); got != want {
 			t.Errorf("quoted(%q) = %s; want %s", path, got, want)
 		}
@@ -136,5 +140,14 @@ func TestACommandQuotesAPathAShellWouldTakeApart(t *testing.T) {
 	tree := ports.Worktree{Path: "/r/w x", Branch: "w"}
 	if s := RemoveWorktree(clone(), "/r", tree, "w x", "").Step(); s.Command != "git worktree remove '/r/w x'" || s.Undo != "git worktree add '/r/w x' w" {
 		t.Errorf("the step of a tree whose path holds a space is %+v", s)
+	}
+	// git allows a branch's name that a shell would run.
+	odd := "x;$(touch y)"
+	if s := DeleteBranch(clone(), "/r", odd, "b", nil, "").Step(); s.Command != "git branch --delete --force 'x;$(touch y)'" ||
+		s.Undo != "git branch 'x;$(touch y)' b" {
+		t.Errorf("the step of a branch whose name a shell would run is %+v", s)
+	}
+	if s := FastForward(clone(), "/r", odd, "origin/"+odd, false).Step(); s.Command != "git fetch . 'refs/remotes/origin/x;$(touch y):refs/heads/x;$(touch y)'" {
+		t.Errorf("the fast-forward of a branch whose name a shell would run is %+v", s)
 	}
 }

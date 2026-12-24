@@ -336,6 +336,10 @@ func TestTheFakeGitReadsWhatItIsGiven(t *testing.T) {
 	if dirty, _ := g.Dirty(ctx, "/r/w"); !dirty {
 		t.Error("Dirty of a tree Dirt names gave false")
 	}
+	g.Ignores = map[string][]string{"/r/w": {".env"}}
+	if files, err := g.Ignored(ctx, "/r/w"); len(files) != 1 || err != nil {
+		t.Errorf("Ignored = %q, %v", files, err)
+	}
 	if held, _ := g.Held(ctx, "/r", "b"); !held {
 		t.Error("Held of a commit Kept names gave false")
 	}

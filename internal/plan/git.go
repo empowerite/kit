@@ -11,6 +11,7 @@ import (
 
 // The operations on a clone's git, each of which cannot lose work: none removes a working tree that git sees a
 // change in, nor deletes a branch whose commit no remote holds, and each refuses where its facts no longer let it.
+// A plan names no tree that holds a file git ignores, but those kit placed.
 
 // Fetch fetches from the remote, and prunes the remote-tracking branches whose branch it no longer has.
 func Fetch(git ports.Git, root, remote string) Operation { return fetch{git, root, remote} }
@@ -44,10 +45,10 @@ type removeWorktree struct {
 func (o removeWorktree) Step() Step {
 	return Step{System: "git", Does: "remove the worktree " + o.shown + ", " + o.why,
 		Command: "git worktree remove " + quoted(o.tree.Path), Undoable: true,
-		Undo: "git worktree add " + quoted(o.tree.Path) + " " + o.tree.Branch, Lossless: true}
+		Undo: "git worktree add " + quoted(o.tree.Path) + " " + quoted(o.tree.Branch), Lossless: true}
 }
 
-// Facts covers the commit and the branch the tree has out, and whether git sees a change in it.
+// Facts covers the commit and the branch the tree has out, whether git sees a change in it, and the files it ignores.
 func (o removeWorktree) Facts(ctx context.Context) (string, error) {
 	trees, err := o.git.Worktrees(ctx, o.root)
 	if err != nil {
@@ -58,7 +59,12 @@ func (o removeWorktree) Facts(ctx context.Context) (string, error) {
 		return "absent", nil
 	}
 	dirty, err := o.git.Dirty(ctx, o.tree.Path)
-	return fmt.Sprintf("%s %s locked=%v dirty=%v", trees[at].Head, trees[at].Branch, trees[at].Locked, dirty), err
+	if err != nil {
+		return "", err
+	}
+	ignored, err := o.git.Ignored(ctx, o.tree.Path)
+	return fmt.Sprintf("%s %s locked=%v dirty=%v ignored=%q", trees[at].Head, trees[at].Branch, trees[at].Locked, dirty,
+		ignored), err
 }
 
 func (o removeWorktree) Apply(ctx context.Context) error {
@@ -108,8 +114,8 @@ type deleteBranch struct {
 
 func (o deleteBranch) Step() Step {
 	return Step{System: "git", Does: "delete the branch " + o.branch + ", at " + short(o.tip) + ", " + o.why,
-		Command: "git branch --delete --force " + o.branch, Undoable: true,
-		Undo: "git branch " + o.branch + " " + o.tip, Lossless: true}
+		Command: "git branch --delete --force " + quoted(o.branch), Undoable: true,
+		Undo: "git branch " + quoted(o.branch) + " " + quoted(o.tip), Lossless: true}
 }
 
 // Facts covers the commit the branch points to.
@@ -152,9 +158,9 @@ type fastForward struct {
 }
 
 func (o fastForward) Step() Step {
-	command := "git -C " + quoted(o.dir) + " merge --ff-only " + o.onto
+	command := "git -C " + quoted(o.dir) + " merge --ff-only " + quoted(o.onto)
 	if !o.out {
-		command = "git fetch . refs/remotes/" + o.onto + ":refs/heads/" + o.branch
+		command = "git fetch . " + quoted("refs/remotes/"+o.onto+":refs/heads/"+o.branch)
 	}
 	return Step{System: "git", Does: "bring " + o.branch + " up to date with " + o.onto + ", where it only moves forward",
 		Command: command, Undoable: true, Lossless: true}
@@ -175,13 +181,13 @@ func (o fastForward) Apply(ctx context.Context) error {
 	return o.git.FastForward(ctx, o.dir, o.branch, o.onto)
 }
 
-// quoted gives a path as a shell takes it, in single quotes where it holds more than letters, digits, and ./_-.
-// A branch's name needs none, as git refuses one that a shell would take apart.
-func quoted(path string) string {
-	if path != "" && strings.Trim(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./_-") == "" {
-		return path
+// quoted gives a word of a command as a shell takes it, in single quotes where it holds more than letters, digits,
+// and ./:_-. A path can hold anything, and a branch's name can hold ; $ ( ) and a backtick, which git allows.
+func quoted(word string) string {
+	if word != "" && strings.Trim(word, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./:_-") == "" {
+		return word
 	}
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
 // short gives a commit's first twelve characters, as a plan shows it.

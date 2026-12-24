@@ -9,6 +9,7 @@ package works
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,7 +27,8 @@ type Desk struct {
 
 // Kept is a work kit tidy keeps, and why, in a word or two: it is in the person's own checkout ("your checkout"),
 // or is where kit runs ("here"); its change is still open ("open"), or it has none ("no change"); git worktree lock
-// keeps it ("locked"); git sees a change in its tree ("dirty"); or no remote holds its branch's commit ("unpushed").
+// keeps it ("locked"); git sees a change in its tree ("dirty"); its tree holds a file git ignores, which kit did not
+// place, as an .env ("ignored"); or no remote holds its branch's commit ("unpushed").
 type Kept struct {
 	Branch string `json:"branch"`
 	Path   string `json:"path,omitempty"`
@@ -39,6 +41,15 @@ const remote = "origin"
 // github reads a repository's owner and name from an address of GitHub's that git fetches from: https, ssh, or
 // scp-like, with or without .git.
 var github = regexp.MustCompile(`^(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?/?$`)
+
+// redacted gives an address with no name or token in it, since an address of https can hold a token.
+func redacted(address string) string {
+	if u, err := url.Parse(address); err == nil && u.User != nil {
+		u.User = nil
+		return u.String()
+	}
+	return address
+}
 
 // Tidy plans the sweep of the clone's works whose change merged or closed at the forge: it fetches, takes away git's
 // record of each tree whose folder is gone, removes each work's tree and its branch, and brings the default branch
@@ -60,7 +71,8 @@ func Tidy(ctx context.Context, d Desk) (plan.Plan, []Kept, error) {
 	}
 	found := github.FindStringSubmatch(address)
 	if found == nil {
-		return p, nil, fmt.Errorf("kit tidy asks GitHub for each branch's change, and %s fetches from %s", remote, address)
+		return p, nil, fmt.Errorf("kit tidy asks GitHub for each branch's change, and %s fetches from %s", remote,
+			redacted(address))
 	}
 	repo := found[1]
 	main, err := d.Git.Default(ctx, home, remote)
@@ -144,6 +156,11 @@ func judge(ctx context.Context, d Desk, repo string, b ports.Branch, tree *ports
 		dirty, err := d.Git.Dirty(ctx, tree.Path)
 		if err != nil || dirty {
 			return "dirty", ports.Change{}, nil, err
+		}
+		// git removes a clean tree's ignored files with it, and kit places again only what it places in .kit/.
+		ignored, err := d.Git.Ignored(ctx, tree.Path)
+		if err != nil || slices.ContainsFunc(ignored, func(f string) bool { return !strings.HasPrefix(f, ".kit/") }) {
+			return "ignored", ports.Change{}, nil, err
 		}
 	}
 	var heads []string

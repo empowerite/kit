@@ -130,6 +130,16 @@ func TestTheWorksActsForReal(t *testing.T) {
 	if dirty, err := g.Dirty(ctx, dir+"/w own"); !dirty || err != nil {
 		t.Errorf("Dirty of a tree with a new file = %v, %v; want true", dirty, err)
 	}
+	run(t, dir+"/w own", "config", "core.excludesFile", dir+"/excludes")
+	if err := os.WriteFile(dir+"/excludes", []byte(".env\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/w own/.env", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := g.Ignored(ctx, dir+"/w own"); len(files) != 1 || files[0] != ".env" || err != nil {
+		t.Errorf("Ignored = %q, %v; want .env", files, err)
+	}
 	if dirty, err := g.Dirty(ctx, dir+"/w pushed"); dirty || err != nil {
 		t.Errorf("Dirty of a clean tree = %v, %v; want false", dirty, err)
 	}
