@@ -384,8 +384,10 @@ One module. The packages stand in layers, and a test fails an import that goes t
 | `lifecycle` | states, court, and acts, from data | `model`, `data`, `expr` |
 | `ports` | the interfaces: forge, git, files, clock, browser, presence, secrets | `model` |
 | `plan` | operations, plans, apply | `model`, `lifecycle`, `ports` |
-| `doc` | what `kit next` and `kit show` print | `model`, `lifecycle`, `plan`, `ports` |
-| `cli` | the command line, from the commands' data | `doc`, `plan`, `data` |
+| `toolchain` | the tools a repository pins, locks, fetches, and trusts, as [the toolchain design](toolchain.md) has them | `model`, `data`, `ports`, `plan` |
+| `works` | a clone's works, as git and the forge hold them, and the acts on them, such as `kit tidy` | `model`, `ports`, `plan` |
+| `doc` | what `kit next` and `kit show` print | `model`, `lifecycle`, `plan`, `ports`, `toolchain` |
+| `cli` | the command line, from the commands' data | `doc`, `plan`, `data`, `toolchain`, `works` |
 | `tui` | the screens | `doc`'s types and one interface that runs acts |
 | `adapters/github`, `adapters/git`, `adapters/os` | the real systems | `ports`, `model` |
 | `adapters/fake` | a forge, a git, and files in memory | `ports`, `model` |
