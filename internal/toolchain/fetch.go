@@ -224,7 +224,13 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		return "", err
 	}
 	dir, program := programOf(cache, f)
-	record := cache + "/checked/" + hexOf(f.ProgramDigest)
+	// The stamps are kept with what the person trusts, and not in the cache, which is restored in CI or shared at
+	// times: a stamp is the machine's own, of a file in its place.
+	state, err := d.Machine.State()
+	if err != nil {
+		return "", err
+	}
+	record := state + "/checked/" + hexOf(f.ProgramDigest)
 	stamp, err := d.Files.Stamp(program)
 	if errors.Is(err, fs.ErrNotExist) {
 		var p plan.Plan
@@ -254,7 +260,7 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	// is new is not kept, since a coarse clock can stamp two changes within one tick alike. And kit keeps a stamp
 	// only to save the next hash: where it cannot, the next run hashes the program again.
 	if d.Clock.Now().Sub(stamp.Changed) >= settled {
-		_ = d.Files.Write(record, []byte(stamped(program, stamp)), 0o644)
+		_ = d.Files.Write(record, []byte(stamped(program, stamp)), 0o600)
 	}
 	return program, nil
 }

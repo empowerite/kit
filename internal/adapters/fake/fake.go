@@ -2,6 +2,7 @@ package fake
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -359,11 +360,12 @@ type Machine struct {
 	OS, Arch, CacheDir, StateDir, Kit string
 	Env, Argv                         []string
 	Err                               error // what Cache, State, and Executable give
+	StateErr                          error // what State gives, where Err is nil
 }
 
 func (m *Machine) Platform() string            { return m.OS + "/" + m.Arch }
 func (m *Machine) Cache() (string, error)      { return m.CacheDir, m.Err }
-func (m *Machine) State() (string, error)      { return m.StateDir, m.Err }
+func (m *Machine) State() (string, error)      { return m.StateDir, errors.Join(m.Err, m.StateErr) }
 func (m *Machine) Executable() (string, error) { return m.Kit, m.Err }
 func (m *Machine) Environ() []string           { return m.Env }
 func (m *Machine) Args() []string              { return m.Argv }

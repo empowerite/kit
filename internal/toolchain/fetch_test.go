@@ -537,7 +537,12 @@ func TestAProgramIsHashedAgainOnlyOnceItsFileHasChanged(t *testing.T) {
 	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || !strings.Contains(err.Error(), "is not the program kit.lock names") {
 		t.Errorf("Path of a program changed since its stamp was kept gave %v; want it refused", err)
 	}
-	// A failed stamp of the program is the run's.
+	// A failed stamp of the program, or no place to keep stamps, is the run's.
+	d.Machine.(*fake.Machine).StateErr = errors.New("no home")
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || !strings.Contains(err.Error(), "no home") {
+		t.Errorf("Path with no state gave %v", err)
+	}
+	d.Machine.(*fake.Machine).StateErr = nil
 	files.Fail["stamp "+program(t, d)] = errors.New("broken")
 	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || !strings.Contains(err.Error(), "broken") {
 		t.Errorf("Path with the program's stamp broken gave %v", err)
@@ -545,7 +550,7 @@ func TestAProgramIsHashedAgainOnlyOnceItsFileHasChanged(t *testing.T) {
 }
 
 func TestANewStampIsNotKeptNorOneKitCannotWrite(t *testing.T) {
-	for _, fail := range []string{"", "write /cache/kit/checked/*"} {
+	for _, fail := range []string{"", "write /state/kit/checked/*"} {
 		d := pinned(t)
 		files := d.Files.(*fake.Files)
 		if fail == "" {
