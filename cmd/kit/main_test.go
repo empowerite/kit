@@ -183,3 +183,21 @@ func TestDeskIsTheRealMachine(t *testing.T) {
 		t.Errorf("desk() = %+v; want presence, the machine, and processes wired", d)
 	}
 }
+
+func TestTheWorksDeskIsTheRealMachine(t *testing.T) {
+	d, err := worksDesk()
+	if err != nil || d.Dir == "" || d.Git == nil || d.Changes == nil {
+		t.Errorf("worksDesk() = %+v, %v; want git and the forge wired", d, err)
+	}
+	for _, env := range [][2]string{{"", ""}, {"", "b"}, {"a", "b"}} {
+		t.Setenv("GH_TOKEN", env[0])
+		t.Setenv("GITHUB_TOKEN", env[1])
+		want := env[0]
+		if want == "" {
+			want = env[1]
+		}
+		if got := token(); got != want {
+			t.Errorf("with GH_TOKEN=%q and GITHUB_TOKEN=%q, token() = %q; want %q", env[0], env[1], got, want)
+		}
+	}
+}

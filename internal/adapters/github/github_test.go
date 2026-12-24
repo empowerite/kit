@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ var (
 	ctx                 = context.Background()
 	_   ports.Releases  = Releases{}
 	_   ports.Downloads = Downloads{}
+	_   ports.Changes   = Changes{}
 )
 
 const aRelease = `{"tag_name": "v0.11.0", "assets": [
@@ -108,5 +110,35 @@ func TestTheRealClientOpensNothingForAnAddressNoMachineServes(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "download: ") {
 			t.Errorf("Get gave %v; want a download error", err)
 		}
+	}
+}
+
+func TestChangesOfABranchAreItsPullRequestsOfEveryState(t *testing.T) {
+	pulls := "https://api.github.com/repos/o/r/pulls?head=o%3A4%2Fa+b&per_page=100&state=all"
+	m := memory(map[string]Answer{pulls: {200, `[
+  {"number": 3, "state": "open", "merged_at": null, "html_url": "https://github.com/o/r/pull/3", "head": {"sha": "c3"}},
+  {"number": 2, "state": "closed", "merged_at": "2026-12-01T00:00:00Z", "html_url": "https://github.com/o/r/pull/2", "head": {"sha": "c2"}},
+  {"number": 1, "state": "closed", "merged_at": null, "html_url": "https://github.com/o/r/pull/1", "head": {"sha": "c1"}}]`}})
+	got, err := NewChanges("a-token", m).Of(ctx, "o/r", "4/a b")
+	want := []ports.Change{
+		{Number: 3, State: "open", Head: "c3", URL: "https://github.com/o/r/pull/3"},
+		{Number: 2, State: "merged", Head: "c2", URL: "https://github.com/o/r/pull/2"},
+		{Number: 1, State: "closed", Head: "c1", URL: "https://github.com/o/r/pull/1"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Of = %+v, %v; want %+v", got, err, want)
+	}
+	if h := m.Headers(); h["Authorization"] != "Bearer a-token" {
+		t.Errorf("Of sent the headers %v", h)
+	}
+	m = memory(map[string]Answer{
+		"https://api.github.com/repos/o/r/pulls?head=o%3Anone&per_page=100&state=all": {200, `[]`},
+		"https://api.github.com/repos/o/r/pulls?head=o%3Agone&per_page=100&state=all": {404, `{"message": "Not Found"}`},
+	})
+	if got, err := NewChanges("", m).Of(ctx, "o/r", "none"); got == nil || len(got) != 0 || err != nil {
+		t.Errorf("Of a branch with no pull request = %v, %v; want none, and not nil", got, err)
+	}
+	if _, err := NewChanges("", m).Of(ctx, "o/r", "gone"); err == nil || !strings.Contains(err.Error(), "none this token can read") {
+		t.Errorf("Of a repository GitHub does not show gave %v", err)
 	}
 }

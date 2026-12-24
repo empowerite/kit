@@ -140,3 +140,158 @@ func TestTrackedSaysWhetherGitTracksAPath(t *testing.T) {
 		t.Errorf("Tracked gave the error %v; want what git said", err)
 	}
 }
+
+// script gives processes that answer git by its subcommand, the word after -C <dir>: each answer is what git
+// prints, and its status. A subcommand with no answer fails as git does, with status 128.
+func script(answers map[string]struct {
+	out  string
+	code int
+}) *fake.Processes {
+	return &fake.Processes{Answer: func(c ports.Cmd) (int, error) {
+		a, ok := answers[strings.Join(c.Args[2:], " ")]
+		if !ok {
+			io.WriteString(c.Stderr, "fatal: not scripted\n")
+			return 128, nil
+		}
+		io.WriteString(c.Stdout, a.out)
+		return a.code, nil
+	}}
+}
+
+type answer = struct {
+	out  string
+	code int
+}
+
+func TestWorktreesReadsGitsListOfTheTrees(t *testing.T) {
+	list := "worktree /r\x00HEAD aaa\x00branch refs/heads/main\x00\x00" +
+		"worktree /r/w t\x00HEAD bbb\x00branch refs/heads/4/x\x00locked\x00\x00" +
+		"worktree /gone\x00HEAD ccc\x00detached\x00prunable gitdir file points to non-existent location\x00\x00"
+	g := New(script(map[string]answer{"worktree list --porcelain -z": {list, 0}}))
+	got, err := g.Worktrees(ctx, "/r")
+	want := []ports.Worktree{
+		{Path: "/r", Head: "aaa", Branch: "main", Main: true},
+		{Path: "/r/w t", Head: "bbb", Branch: "4/x", Locked: true},
+		{Path: "/gone", Head: "ccc", Gone: true},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Worktrees = %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := New(script(nil)).Worktrees(ctx, "/r"); err == nil || !strings.Contains(err.Error(), "git worktree: fatal: not scripted") {
+		t.Errorf("Worktrees where git fails gave %v; want what git said", err)
+	}
+	// A line before any tree is no tree's.
+	if got, _ := New(script(map[string]answer{"worktree list --porcelain -z": {"HEAD x\x00", 0}})).Worktrees(ctx, "/r"); len(got) != 0 {
+		t.Errorf("Worktrees of a line with no tree = %+v; want none", got)
+	}
+}
+
+func TestBranchesReadsEachBranchAndItsCommit(t *testing.T) {
+	g := New(script(map[string]answer{"for-each-ref --format=%(refname:strip=2)%00%(objectname) refs/heads/": {"4/x\x00bbb\nmain\x00aaa\n", 0}}))
+	got, err := g.Branches(ctx, "/r")
+	if want := []ports.Branch{{Name: "4/x", Tip: "bbb"}, {Name: "main", Tip: "aaa"}}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Branches = %+v, %v; want %+v", got, err, want)
+	}
+	if got, err := New(script(nil)).Branches(ctx, "/r"); got != nil || err == nil {
+		t.Errorf("Branches where git fails = %+v, %v; want an error", got, err)
+	}
+}
+
+func TestDirtyAndHeldAskGitWhatItSees(t *testing.T) {
+	g := New(script(map[string]answer{
+		"status --porcelain -z --untracked-files=all": {"?? new\x00", 0},
+		"rev-list -n 1 aaa --not --remotes":           {"", 0},
+		"rev-list -n 1 bbb --not --remotes":           {"bbb\n", 0},
+	}))
+	if dirty, err := g.Dirty(ctx, "/r"); !dirty || err != nil {
+		t.Errorf("Dirty with a file git does not track = %v, %v; want true", dirty, err)
+	}
+	if held, err := g.Held(ctx, "/r", "aaa"); !held || err != nil {
+		t.Errorf("Held of a commit a remote holds = %v, %v; want true", held, err)
+	}
+	if held, err := g.Held(ctx, "/r", "bbb"); held || err != nil {
+		t.Errorf("Held of a commit of the branch's own = %v, %v; want false", held, err)
+	}
+	if held, err := g.Held(ctx, "/r", "ccc"); held || err == nil {
+		t.Errorf("Held of a commit git does not know = %v, %v; want an error", held, err)
+	}
+	clean := New(script(map[string]answer{"status --porcelain -z --untracked-files=all": {"", 0}}))
+	if dirty, err := clean.Dirty(ctx, "/r"); dirty || err != nil {
+		t.Errorf("Dirty of a clean tree = %v, %v; want false", dirty, err)
+	}
+}
+
+func TestRemoteAndDefaultSayWhatGitKeeps(t *testing.T) {
+	g := New(script(map[string]answer{
+		"config --get remote.origin.url":                {"git@github.com:o/r.git\n", 0},
+		"symbolic-ref --short refs/remotes/origin/HEAD": {"origin/main\n", 0},
+	}))
+	if url, err := g.Remote(ctx, "/r", "origin"); url != "git@github.com:o/r.git" || err != nil {
+		t.Errorf("Remote = %q, %v", url, err)
+	}
+	if branch, err := g.Default(ctx, "/r", "origin"); branch != "main" || err != nil {
+		t.Errorf("Default = %q, %v; want main", branch, err)
+	}
+	if _, err := New(script(nil)).Remote(ctx, "/r", "up"); err == nil || err.Error() != "git: the clone has no remote up" {
+		t.Errorf("Remote of a remote there is none of gave %v", err)
+	}
+	if _, err := New(script(nil)).Default(ctx, "/r", "up"); err == nil || !strings.Contains(err.Error(), "git remote set-head up --auto") {
+		t.Errorf("Default where git keeps none gave %v; want the command that sets it", err)
+	}
+}
+
+func TestTheActsRunGitAndSayWhatItSaid(t *testing.T) {
+	ok := map[string]answer{
+		"fetch --prune --quiet origin":            {"", 0},
+		"worktree remove /r/w":                    {"", 0},
+		"worktree prune":                          {"", 0},
+		"rev-parse --verify --quiet refs/heads/x": {"bbb\n", 0},
+		"branch --delete --force x":               {"", 0},
+	}
+	p := script(ok)
+	g := New(p)
+	for _, err := range []error{g.Fetch(ctx, "/r", "origin"), g.RemoveWorktree(ctx, "/r", "/r/w"),
+		g.PruneWorktrees(ctx, "/r"), g.DeleteBranch(ctx, "/r", "x", "bbb")} {
+		if err != nil {
+			t.Errorf("an act gave %v", err)
+		}
+	}
+	if len(p.Runs) != 5 || p.Runs[0].Args[0] != "-C" || p.Runs[0].Args[1] != "/r" {
+		t.Errorf("the acts ran %+v", p.Runs)
+	}
+	if err := g.DeleteBranch(ctx, "/r", "x", "aaa"); err == nil || !strings.Contains(err.Error(), "points to bbb now, not to aaa") {
+		t.Errorf("DeleteBranch of a branch that moved gave %v", err)
+	}
+	failing := New(script(nil))
+	for _, err := range []error{failing.Fetch(ctx, "/r", "origin"), failing.RemoveWorktree(ctx, "/r", "/r/w"),
+		failing.PruneWorktrees(ctx, "/r"), failing.DeleteBranch(ctx, "/r", "x", "bbb")} {
+		if err == nil || !strings.HasPrefix(err.Error(), "git ") {
+			t.Errorf("an act where git fails gave %v; want what git said", err)
+		}
+	}
+	broken := New(answering(func([]string) (string, int, error) { return "", -1, errors.New("no git") }))
+	if err := broken.Fetch(ctx, "/r", "origin"); err == nil || err.Error() != "git: no git" {
+		t.Errorf("Fetch with no git gave %v", err)
+	}
+}
+
+func TestFastForwardMergesWhereTheBranchIsOutAndFetchesElsewhere(t *testing.T) {
+	p := script(map[string]answer{
+		"symbolic-ref --quiet --short HEAD":                {"main\n", 0},
+		"merge --ff-only --quiet refs/remotes/origin/main": {"", 0},
+	})
+	if err := New(p).FastForward(ctx, "/r", "main", "origin/main"); err != nil || len(p.Runs) != 2 {
+		t.Errorf("FastForward where main is out gave %v, after %+v", err, p.Runs)
+	}
+	p = script(map[string]answer{
+		"symbolic-ref --quiet --short HEAD":                        {"", 1},
+		"fetch --quiet . refs/remotes/origin/main:refs/heads/main": {"", 0},
+	})
+	if err := New(p).FastForward(ctx, "/r", "main", "origin/main"); err != nil || len(p.Runs) != 2 {
+		t.Errorf("FastForward where main is not out gave %v, after %+v", err, p.Runs)
+	}
+	broken := New(answering(func([]string) (string, int, error) { return "", -1, errors.New("no git") }))
+	if err := broken.FastForward(ctx, "/r", "main", "origin/main"); err == nil {
+		t.Error("FastForward with no git gave no error")
+	}
+}

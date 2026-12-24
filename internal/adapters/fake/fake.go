@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -290,12 +291,197 @@ func (c *Clock) Now() time.Time { return c.T }
 
 // Git is a git that knows one clone: the root of its working tree, its common directory, and the paths it tracks.
 // Roots gives the common directory of each other working tree's root it knows.
+//
+// It knows the clone's working trees and branches too, which its acts change as git's do: Trees, and Heads, each
+// branch's commit. Dirt holds the working trees git sees a change in, Kept the commits a remote-tracking branch
+// holds, Remotes each remote's address, Tracking each remote-tracking branch's commit, as "origin/main", and Defaults
+// each remote's default branch. Fetched, where it is set, changes them as a fetch does. Did holds each act done, as
+// "fetch origin"; Fails, keyed so, makes that act fail, and makes a read fail, as "branches", once Before, keyed so
+// too, has let it be done as many times as it says.
 type Git struct {
 	RootDir, CommonDir string
 	Below              string // the folder the desk is in, by its path from RootDir
 	Roots              map[string]string
 	Tracks             map[string]bool
 	Err                error
+
+	Trees    []ports.Worktree
+	Heads    map[string]string
+	Dirt     map[string]bool
+	Kept     map[string]bool
+	Remotes  map[string]string
+	Tracking map[string]string
+	Defaults map[string]string
+	Fetched  func(*Git)
+	Did      []string
+	Fails    map[string]error
+	Before   map[string]int
+}
+
+// NewClone gives a git of a clone at root, whose origin fetches from address, with main out in its checkout at the
+// commit m, which is origin's default branch and where origin/main is too.
+func NewClone(root, address string) *Git {
+	return &Git{RootDir: root, CommonDir: root + "/.git",
+		Trees: []ports.Worktree{{Path: root, Head: "m", Branch: "main", Main: true}}, Heads: map[string]string{"main": "m"},
+		Dirt: map[string]bool{}, Kept: map[string]bool{}, Remotes: map[string]string{"origin": address},
+		Tracking: map[string]string{"origin/main": "m"}, Defaults: map[string]string{"origin": "main"},
+		Fails: map[string]error{}, Before: map[string]int{}}
+}
+
+// Work gives the clone a branch at the commit tip, out in a working tree at path, where path is not "".
+func (g *Git) Work(branch, tip, path string) *Git {
+	g.Heads[branch] = tip
+	if path != "" {
+		g.Trees = append(g.Trees, ports.Worktree{Path: path, Head: tip, Branch: branch})
+	}
+	return g
+}
+
+// read gives the error of a read that Fails names, once Before has let it be done as many times as it says.
+func (g *Git) read(key string) error {
+	if g.Before[key] > 0 {
+		g.Before[key]--
+		return nil
+	}
+	return g.Fails[key]
+}
+
+// act does an act's part that all share: it fails where Fails says, and is kept in Did where it does not.
+func (g *Git) act(words ...string) error {
+	done := strings.Join(words, " ")
+	if err := g.Fails[done]; err != nil {
+		return err
+	}
+	g.Did = append(g.Did, done)
+	return nil
+}
+
+func (g *Git) Worktrees(context.Context, string) ([]ports.Worktree, error) {
+	return slices.Clone(g.Trees), g.read("worktrees")
+}
+
+func (g *Git) Branches(context.Context, string) ([]ports.Branch, error) {
+	var branches []ports.Branch
+	for _, name := range slices.Sorted(maps.Keys(g.Heads)) {
+		branches = append(branches, ports.Branch{Name: name, Tip: g.Heads[name]})
+	}
+	return branches, g.read("branches")
+}
+
+func (g *Git) Dirty(_ context.Context, dir string) (bool, error) {
+	return g.Dirt[dir], g.read("status " + dir)
+}
+
+func (g *Git) Held(_ context.Context, _, commit string) (bool, error) {
+	return g.Kept[commit], g.read("held " + commit)
+}
+
+func (g *Git) Remote(_ context.Context, _, remote string) (string, error) {
+	if url, ok := g.Remotes[remote]; ok {
+		return url, nil
+	}
+	return "", fmt.Errorf("git remote: error: No such remote '%s'", remote)
+}
+
+func (g *Git) Default(_ context.Context, _, remote string) (string, error) {
+	if branch, ok := g.Defaults[remote]; ok {
+		return branch, nil
+	}
+	return "", fmt.Errorf("git symbolic-ref: fatal: ref refs/remotes/%s/HEAD is not a symbolic ref", remote)
+}
+
+func (g *Git) Fetch(_ context.Context, _, remote string) error {
+	if err := g.act("fetch", remote); err != nil {
+		return err
+	}
+	if g.Fetched != nil {
+		g.Fetched(g)
+	}
+	return nil
+}
+
+// tree gives the index in Trees of the working tree at path, or -1.
+func (g *Git) tree(path string) int {
+	return slices.IndexFunc(g.Trees, func(t ports.Worktree) bool { return t.Path == path })
+}
+
+func (g *Git) RemoveWorktree(_ context.Context, _, path string) error {
+	at := g.tree(path)
+	switch {
+	case at < 0:
+		return fmt.Errorf("git worktree: fatal: '%s' is not a working tree", path)
+	case g.Trees[at].Main:
+		return fmt.Errorf("git worktree: fatal: '%s' is a main working tree", path)
+	case g.Trees[at].Locked:
+		return fmt.Errorf("git worktree: fatal: cannot remove a locked working tree")
+	case g.Dirt[path]:
+		return fmt.Errorf("git worktree: fatal: '%s' contains modified or untracked files, use --force to delete it", path)
+	}
+	if err := g.act("remove", path); err != nil {
+		return err
+	}
+	g.Trees = slices.Delete(g.Trees, at, at+1)
+	return nil
+}
+
+func (g *Git) PruneWorktrees(context.Context, string) error {
+	if err := g.act("prune"); err != nil {
+		return err
+	}
+	g.Trees = slices.DeleteFunc(g.Trees, func(t ports.Worktree) bool { return t.Gone && !t.Locked })
+	return nil
+}
+
+func (g *Git) DeleteBranch(_ context.Context, _, branch, tip string) error {
+	switch now, ok := g.Heads[branch]; {
+	case !ok:
+		return fmt.Errorf("git rev-parse: there is no branch %s", branch)
+	case now != tip:
+		return fmt.Errorf("git: %s points to %s now, not to %s", branch, now, tip)
+	case slices.ContainsFunc(g.Trees, func(t ports.Worktree) bool { return t.Branch == branch }):
+		return fmt.Errorf("git branch: error: cannot delete branch '%s' used by a worktree", branch)
+	}
+	if err := g.act("delete", branch); err != nil {
+		return err
+	}
+	delete(g.Heads, branch)
+	return nil
+}
+
+func (g *Git) FastForward(_ context.Context, dir, branch, onto string) error {
+	if err := g.act("forward", dir, branch, onto); err != nil {
+		return err
+	}
+	g.Heads[branch] = g.Tracking[onto]
+	for i, t := range g.Trees {
+		if t.Branch == branch {
+			g.Trees[i].Head = g.Tracking[onto]
+		}
+	}
+	return nil
+}
+
+// Changes is a forge's changes, by repository and branch, as "owner/name branch". Err is what Of gives, and Asked
+// keeps what each call asked for.
+type Changes struct {
+	Held  map[string][]ports.Change
+	Err   error
+	Asked []string
+}
+
+// Put gives the forge a change of repo's whose branch is branch, and whose branch's last commit is head.
+func (c *Changes) Put(repo, branch string, number int, state, head string) *Changes {
+	if c.Held == nil {
+		c.Held = map[string][]ports.Change{}
+	}
+	key := repo + " " + branch
+	c.Held[key] = append(c.Held[key], ports.Change{Number: number, State: state, Head: head})
+	return c
+}
+
+func (c *Changes) Of(_ context.Context, repo, branch string) ([]ports.Change, error) {
+	c.Asked = append(c.Asked, repo+" "+branch)
+	return slices.Clone(c.Held[repo+" "+branch]), c.Err
 }
 
 func (g *Git) Root(context.Context, string) (string, string, string, error) {
