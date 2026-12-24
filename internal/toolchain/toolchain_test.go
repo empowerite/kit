@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"reflect"
 	"slices"
@@ -68,6 +69,7 @@ type forge struct {
 	digests map[string]string // what GitHub keeps, by address; "" for none
 	newest  map[string]string // a repository's newest tag
 	fail    error
+	asked   int // how many times a release was read
 }
 
 func newForge() *forge {
@@ -87,12 +89,18 @@ func (f *forge) release(repo, tag, name string, body []byte, keep bool) {
 	}
 }
 
-func (f *forge) Asset(_ context.Context, repo, tag, name string) (ports.Asset, error) {
-	url := address(repo, tag, name)
-	if _, ok := f.files[url]; !ok || f.fail != nil {
-		return ports.Asset{}, errors.Join(f.fail, fmt.Errorf("github: %s %s has no file %s", repo, tag, name))
+func (f *forge) Assets(_ context.Context, repo, tag string) (map[string]ports.Asset, error) {
+	f.asked++
+	assets := map[string]ports.Asset{}
+	for url := range f.files {
+		if name, ok := strings.CutPrefix(url, address(repo, tag, "")); ok {
+			assets[name] = ports.Asset{URL: url, Digest: f.digests[url]}
+		}
 	}
-	return ports.Asset{URL: url, Digest: f.digests[url]}, nil
+	if len(assets) == 0 || f.fail != nil {
+		return nil, errors.Join(f.fail, fmt.Errorf("github: %s has no release %s", repo, tag))
+	}
+	return assets, nil
 }
 
 func (f *forge) Newest(_ context.Context, repo string) (string, error) {
@@ -102,8 +110,11 @@ func (f *forge) Newest(_ context.Context, repo string) (string, error) {
 	return "", fmt.Errorf("github: %s has no release", repo)
 }
 
-func (f *forge) Get(_ context.Context, url string) ([]byte, error) {
+func (f *forge) Get(_ context.Context, url string, limit int64) ([]byte, error) {
 	if body, ok := f.files[url]; ok {
+		if int64(len(body)) > limit {
+			return nil, fmt.Errorf("download: %s holds more than %d bytes", url, limit)
+		}
 		return body, nil
 	}
 	return nil, fmt.Errorf("download: %s: not found", url)
@@ -329,7 +340,7 @@ func TestResolveRefusesAnArchiveWithoutTheProgram(t *testing.T) {
 func TestResolveSaysWhatTheForgeSays(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	if _, err := Resolve(ctx, f, f, "shellcheck", "9.9.9", e, false); err == nil || !strings.Contains(err.Error(), "has no file") {
+	if _, err := Resolve(ctx, f, f, "shellcheck", "9.9.9", e, false); err == nil || !strings.Contains(err.Error(), "has no release v9.9.9") {
 		t.Errorf("Resolve of a version with no release gave %v", err)
 	}
 	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.arm64.tar.gz")
@@ -342,7 +353,7 @@ func TestResolveSaysWhatTheForgeSays(t *testing.T) {
 
 type failingDownloads struct{}
 
-func (failingDownloads) Get(context.Context, string) ([]byte, error) {
+func (failingDownloads) Get(context.Context, string, int64) ([]byte, error) {
 	return nil, errors.New("offline")
 }
 
@@ -380,5 +391,174 @@ func TestArchiveReadsTarGzAndZip(t *testing.T) {
 	if _, err := extract("a.zip", zipped(t, map[string]string{"d/q": "x"}), "d/p"); err == nil ||
 		!strings.Contains(err.Error(), "holds no d/p") {
 		t.Errorf("extract of a zip without the program gave %v", err)
+	}
+}
+
+func TestResolveReadsTheReleaseOnce(t *testing.T) {
+	f := newForge()
+	if _, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", shellcheck(t, f, "0.11.0", true), false); err != nil || f.asked != 1 {
+		t.Errorf("Resolve read the release %d times, and gave %v; want once", f.asked, err)
+	}
+	f = newForge()
+	if _, err := Resolve(ctx, f, f, "lychee", "0.24.2", lychee(t, f, false), false); err != nil || f.asked != 1 {
+		t.Errorf("Resolve with checksums read the release %d times, and gave %v; want once", f.asked, err)
+	}
+}
+
+func TestResolveRefusesAFileTheReleaseDoesNotHold(t *testing.T) {
+	f := newForge()
+	e := shellcheck(t, f, "0.11.0", true)
+	delete(f.files, address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.arm64.tar.gz"))
+	_, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", e, false)
+	if err == nil || !strings.Contains(err.Error(), "for linux/arm64: github: koalaman/shellcheck v0.11.0 has no file") {
+		t.Errorf("Resolve gave %v; want the file it lacks named", err)
+	}
+}
+
+// elsewhere is a forge that gives the address of every file of a release at another host.
+type elsewhere struct{ *forge }
+
+func (e elsewhere) Assets(ctx context.Context, repo, tag string) (map[string]ports.Asset, error) {
+	assets, err := e.forge.Assets(ctx, repo, tag)
+	for name, a := range assets {
+		a.URL = strings.Replace(a.URL, "https://github.com/", "https://example.com/", 1)
+		assets[name] = a
+	}
+	return assets, err
+}
+
+func TestResolveRefusesAnAddressThatIsNoFileOfTheRelease(t *testing.T) {
+	f := newForge()
+	e := shellcheck(t, f, "0.11.0", true)
+	_, err := Resolve(ctx, elsewhere{f}, f, "shellcheck", "0.11.0", e, false)
+	if err == nil || !strings.Contains(err.Error(), "https://example.com/") || !strings.Contains(err.Error(), "not that of a file of the release") {
+		t.Errorf("Resolve gave %v; want the address refused", err)
+	}
+	for address, want := range map[string]bool{
+		"https://github.com/o/r/releases/download/v1/a.tar.gz":          true,
+		"https://github.com/o/r/releases/download/v1/a%20b.tar.gz":      false,
+		"http://github.com/o/r/releases/download/v1/a.tar.gz":           false,
+		"https://github.com/o/r/releases/download/v1/a.tar.gz?x=1":      false,
+		"https://github.com/o/other/releases/download/v1/a.tar.gz":      false,
+		"https://github.com/o/r/releases/download/v1/../v2/a.tar.gz":    false,
+		"https://github.com.example.com/o/r/releases/download/v1/a.tar": false,
+		"::": false,
+	} {
+		if got := released(address, "o/r", "v1", "a.tar.gz"); got != want {
+			t.Errorf("released(%s) = %v; want %v", address, got, want)
+		}
+	}
+}
+
+func TestResolveTakesAFileOfChecksumsTheReleaseShares(t *testing.T) {
+	f := newForge()
+	e := lychee(t, f, false)
+	e.Checksums = "checksums-{version}.txt"
+	var sums []string
+	for _, p := range Platforms {
+		sums = append(sums, strings.TrimPrefix(sha(f.files[address(e.GitHub, "lychee-v0.24.2", e.Files[p])]), "sha256:")+" *"+e.Files[p])
+	}
+	f.release(e.GitHub, "lychee-v0.24.2", "checksums-0.24.2.txt", []byte(strings.Join(sums, "\n")+"\n"), false)
+	got, err := Resolve(ctx, f, f, "lychee", "0.24.2", e, false)
+	if err != nil || !reflect.DeepEqual(got.Files["linux/amd64"].Confirmed, []string{"published"}) {
+		t.Errorf("Resolve = %+v, %v; want each file confirmed by the release's one file of checksums", got.Files["linux/amd64"], err)
+	}
+	// A line with no name, in a file the release shares, says nothing of which file it is the checksum of.
+	f.files[address(e.GitHub, "lychee-v0.24.2", "checksums-0.24.2.txt")] = []byte(strings.Fields(sums[0])[0] + "\n")
+	if _, err := Resolve(ctx, f, f, "lychee", "0.24.2", e, false); err == nil || !strings.Contains(err.Error(), "holds no checksum") {
+		t.Errorf("Resolve of a shared file of checksums whose line names no file gave %v", err)
+	}
+	if err := data.Decode(data.Source{Name: "kit.yml", Text: []byte("tools:\n  lychee:\n    version: \"1\"\n    github: o/r\n" +
+		"    tag: v{version}\n    files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n" +
+		"    program: p\n    checksums: checksums.txt\n")}, "kit", &struct{}{}); err != nil {
+		t.Errorf("kit.yml with a file of checksums the release shares gave %v", err)
+	}
+}
+
+func TestResolveRefusesMoreThanKitTakes(t *testing.T) {
+	for _, c := range []struct {
+		limit *int64
+		entry func(*testing.T, *forge) Entry
+		name  string
+	}{
+		{&fileLimit, func(t *testing.T, f *forge) Entry { return shellcheck(t, f, "0.11.0", true) }, "shellcheck"},
+		{&checksumLimit, func(t *testing.T, f *forge) Entry { return lychee(t, f, false) }, "lychee"},
+	} {
+		was := *c.limit
+		*c.limit = 10
+		f := newForge()
+		_, err := Resolve(ctx, f, f, c.name, map[string]string{"shellcheck": "0.11.0", "lychee": "0.24.2"}[c.name], c.entry(t, f), false)
+		*c.limit = was
+		if err == nil || !strings.Contains(err.Error(), "holds more than 10 bytes") {
+			t.Errorf("Resolve of %s past the limit gave %v; want it refused", c.name, err)
+		}
+	}
+}
+
+// entries gives a .tar.gz that holds one entry at d/p, of the kind given, with no bytes of its own.
+func entries(t *testing.T, flag byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	w := tar.NewWriter(z)
+	h := &tar.Header{Name: "d/p", Mode: 0o755, Typeflag: flag, Linkname: "d/q"}
+	if flag == tar.TypeDir {
+		h.Name = "d/p/"
+	}
+	if err := w.WriteHeader(h); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	z.Close()
+	return b.Bytes()
+}
+
+func TestArchiveTakesAProgramThatIsAFileAlone(t *testing.T) {
+	for flag, said := range map[byte]string{tar.TypeSymlink: "as a link", tar.TypeLink: "as a hard link",
+		tar.TypeDir: "as a directory", tar.TypeFifo: "as a special file"} {
+		program := "d/p"
+		if flag == tar.TypeDir {
+			program = "d/p/"
+		}
+		if _, err := extract("a.tar.gz", entries(t, flag), program); err == nil || !strings.Contains(err.Error(), said) {
+			t.Errorf("extract of a tar's entry of kind %q gave %v; want %q", flag, err, said)
+		}
+	}
+	for mode, said := range map[fs.FileMode]string{fs.ModeSymlink | 0o777: "as a link", fs.ModeDir | 0o755: "as a directory",
+		fs.ModeNamedPipe | 0o644: "as a special file"} {
+		var b bytes.Buffer
+		w := zip.NewWriter(&b)
+		h := &zip.FileHeader{Name: "d/p"}
+		h.SetMode(mode)
+		f, _ := w.CreateHeader(h)
+		f.Write([]byte("d/q"))
+		w.Close()
+		if _, err := extract("a.zip", b.Bytes(), "d/p"); err == nil || !strings.Contains(err.Error(), said) {
+			t.Errorf("extract of a zip's entry of mode %v gave %v; want %q", mode, err, said)
+		}
+	}
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	raw, _ := w.CreateRaw(&zip.FileHeader{Name: "d/p", Method: 99})
+	raw.Write([]byte("x"))
+	w.Close()
+	if _, err := extract("a.zip", b.Bytes(), "d/p"); err == nil || !strings.HasPrefix(err.Error(), "a.zip: ") {
+		t.Errorf("extract of a zip compressed in a way Go does not read gave %v", err)
+	}
+	// Bytes that do not compress, so that cutting the archive's end cuts the program.
+	var noise strings.Builder
+	for i := 0; i < 200; i++ {
+		noise.WriteString(sha([]byte{byte(i)}))
+	}
+	cut := tgz(t, map[string]string{"d/p": noise.String()})
+	if _, err := extract("a.tar.gz", cut[:len(cut)-2000], "d/p"); err == nil || !strings.Contains(err.Error(), "a.tar.gz: d/p: ") {
+		t.Errorf("extract of a tar.gz cut off inside the program gave %v", err)
+	}
+	was := programLimit
+	programLimit = 3
+	defer func() { programLimit = was }()
+	if _, err := extract("a.tar.gz", tgz(t, map[string]string{"d/p": "four"}), "d/p"); err == nil ||
+		!strings.Contains(err.Error(), "more than 3 bytes") {
+		t.Errorf("extract of a program past the limit gave %v", err)
 	}
 }

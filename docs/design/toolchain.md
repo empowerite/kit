@@ -169,15 +169,19 @@ lychee's entry also names the `.sha256` file that lychee publishes beside each a
 - **Fetching changes nothing that git sees,** and puts on the machine only what a trusted lock already names. So it
   needs the clone's trust and not presence, and it runs in CI with nobody there. Changing the pins is the act that
   needs presence.
-- **Before a tool runs,** kit checks the program's sha256 against the lock, every time. Hashing a program of a few
-  megabytes takes milliseconds.
+- **Before a tool runs,** kit holds the program to the lock. It hashes the program once, and keeps its stamp: what the
+  system keeps of the file that any change to it changes, its device and inode, its size, and when it was last
+  modified and last changed. While the stamp holds, kit does not hash the program again; any change to the file
+  changes its change time, which no program of the person's can set back. Hashing a program of 60 MB takes some 35 ms;
+  a stamp, microseconds. A stamp less than two seconds old is not kept, since a coarse clock can stamp two changes
+  within one tick alike.
 - **What kit places under `.kit/`** is a link for each tool, in `.kit/bin/`, and the environment file that direnv
   loads, `.kit/env`. Each is named in `.kit/.gitignore`, which kit writes and which names itself too. The rest of
   `.kit/` is the repository's own.
 - **A link in `.kit/bin/` leads to kit, not to the program.** Run by a tool's name, kit checks that program's digest
   against the lock, and then runs it in its own place, with the same arguments. So a tool run from a shell, an
-  editor, or direnv's `PATH` is checked as surely as one run by `kit exec`. Each run costs kit's start and the hash,
-  a few milliseconds.
+  editor, or direnv's `PATH` is checked as surely as one run by `kit exec`. Each run costs kit's start and a look at
+  the stamp, some 20 ms in all.
 
 ### The `PATH`
 

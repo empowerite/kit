@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/ports"
@@ -42,19 +44,70 @@ func whole(files ports.Files, dir string) (bool, error) {
 	return err == nil, err
 }
 
-// fill makes a folder of the cache, which is not there yet: it writes the file into the folder's .part, and names the
-// folder for its digest only once the file is whole. A .part left by a fetch that stopped is made again.
-func fill(files ports.Files, dir, name string, data []byte) error {
-	part := dir + ".part"
-	for _, p := range []string{part + "/" + name, part} {
-		if err := files.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
+// stale is the age past which a part of the cache was left by a fetch that stopped: no fetch kit waits for runs as
+// long.
+const stale = time.Hour
+
+// fill makes a folder of the cache, which is not there yet. It writes the file into a part named for this fetch
+// alone, so that two fetches of one tool at once never write into one part, and names the folder for its digest only
+// once the file is whole. Where another fetch named the folder first, that folder is kept, and this part goes. The
+// program is read-only; its folder is not, so that a person can clear the cache, and kit checks the program's digest
+// before every run, which a change in the folder cannot pass.
+func fill(files ports.Files, clock ports.Clock, dir, name string, data []byte) error {
+	if err := sweep(files, clock, path.Dir(dir)); err != nil {
+		return err
 	}
+	part := dir + ".part-" + rand.Text()
 	if err := files.Write(part+"/"+name, data, 0o555); err != nil {
 		return err
 	}
-	return files.Rename(part, dir)
+	err := files.Rename(part, dir)
+	if err == nil {
+		return nil
+	}
+	if ready, _ := whole(files, dir); !ready {
+		return errors.Join(err, scrap(files, part))
+	}
+	return scrap(files, part)
+}
+
+// sweep takes out the parts of the cache that fetches left when they stopped. A part that is gone already was taken
+// out by another kit that swept at the same time.
+func sweep(files ports.Files, clock ports.Clock, tools string) error {
+	names, err := files.List(tools)
+	if err != nil {
+		return gone(err)
+	}
+	for _, name := range names {
+		if !strings.Contains(name, ".part") {
+			continue
+		}
+		info, err := files.Stat(tools + "/" + name)
+		if err == nil && clock.Now().Sub(info.ModTime()) > stale {
+			err = scrap(files, tools+"/"+name)
+		}
+		if err = gone(err); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scrap takes out a part of the cache: what it holds, and then the part.
+func scrap(files ports.Files, part string) error {
+	names, err := files.List(part)
+	for _, name := range names {
+		err = errors.Join(err, gone(files.Remove(part+"/"+name)))
+	}
+	return errors.Join(gone(err), gone(files.Remove(part)))
+}
+
+// gone gives no error where the error is that the file is not there.
+func gone(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // facts gives what a step of the cache depends on: whether its folder is whole.
@@ -82,7 +135,7 @@ func (o fetch) Apply(ctx context.Context) error {
 	if ready, err := whole(o.d.Files, o.dir); err != nil || ready {
 		return err
 	}
-	body, err := o.d.Downloads.Get(ctx, o.f.URL)
+	body, err := o.d.Downloads.Get(ctx, o.f.URL, fileLimit)
 	if err != nil {
 		return err
 	}
@@ -97,7 +150,7 @@ func (o fetch) Apply(ctx context.Context) error {
 		return fmt.Errorf("%s in %s is not the program kit.lock names: its digest is %s, and kit.lock names %s",
 			o.f.Program, o.f.URL, got, o.f.ProgramDigest)
 	}
-	return fill(o.d.Files, o.dir, path.Base(o.f.Program), program)
+	return fill(o.d.Files, o.d.Clock, o.dir, path.Base(o.f.Program), program)
 }
 
 // file gives the locked file of a tool for the desk's platform.
@@ -171,7 +224,14 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		return "", err
 	}
 	dir, program := programOf(cache, f)
-	body, err := d.Files.Read(program)
+	// The stamps are kept with what the person trusts, and not in the cache, which is restored in CI or shared at
+	// times: a stamp is the machine's own, of a file in its place.
+	state, err := d.Machine.State()
+	if err != nil {
+		return "", err
+	}
+	record := state + "/checked/" + hexOf(f.ProgramDigest)
+	stamp, err := d.Files.Stamp(program)
 	if errors.Is(err, fs.ErrNotExist) {
 		var p plan.Plan
 		if p, err = Fetch(ctx, d, r); err == nil {
@@ -180,8 +240,15 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		body, err = d.Files.Read(program)
+		stamp, err = d.Files.Stamp(program)
 	}
+	if err != nil {
+		return "", err
+	}
+	if seen, _ := d.Files.Read(record); string(seen) == stamped(program, stamp) {
+		return program, nil
+	}
+	body, err := d.Files.Read(program)
 	if err != nil {
 		return "", err
 	}
@@ -189,8 +256,21 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 		return "", fmt.Errorf("%s is not the program kit.lock names: its digest is %s, and kit.lock names %s. "+
 			"Something changed the cache: remove %s, and kit fetches it again", program, got, f.ProgramDigest, dir)
 	}
+	// The stamp was taken before the program was read, so a change since then makes it another stamp. A stamp that
+	// is new is not kept, since a coarse clock can stamp two changes within one tick alike. And kit keeps a stamp
+	// only to save the next hash: where it cannot, the next run hashes the program again.
+	if d.Clock.Now().Sub(stamp.Changed) >= settled {
+		_ = d.Files.Write(record, []byte(stamped(program, stamp)), 0o600)
+	}
 	return program, nil
 }
+
+// settled is how long since a program last changed before kit keeps its stamp, and hashes it no more while the
+// stamp holds.
+const settled = 2 * time.Second
+
+// stamped is what kit keeps of a program once it holds the digest the lock names: its path, and its stamp.
+func stamped(program string, s ports.Stamp) string { return program + "\n" + s.Of + "\n" }
 
 // Path gives the path of a tool's program in the cache, fetched and checked.
 func Path(ctx context.Context, d Desk, r Repo, name string) (string, error) {
@@ -227,7 +307,7 @@ func RunTool(ctx context.Context, d Desk, argv0 string, args []string) error {
 	if _, err := file(d, r, path.Base(argv0)); err != nil {
 		return err
 	}
-	if _, r.Common, err = d.Git.Root(ctx, root); err != nil {
+	if r.Common, err = d.Git.Common(root); err != nil {
 		return err
 	}
 	program, err := checked(ctx, d, r, path.Base(argv0))
@@ -319,7 +399,7 @@ func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 type Listed struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
-	Where   string `json:"where"` // "kit.yml", or "go.mod"
+	Where   string `json:"where"` // "kit.yml", "go.mod", or the file of mise's that pins it
 	State   string `json:"state"`
 }
 
@@ -340,18 +420,22 @@ func Tools(d Desk, r Repo) ([]Listed, error) {
 	if err != nil {
 		return nil, err
 	}
-	ms, _ := Detect(d.Files, r.Root)
-	for _, m := range ms {
-		if m.Name == "mise" {
-			text, _ := read(d.Files, r.Root+"/"+m.File)
-			tools, err := miseTools(text)
-			if err != nil {
-				return nil, err
-			}
-			for name, version := range tools {
-				listed = append(listed, Listed{name, version, m.File, "mise fetches it"})
-			}
+	names, err := miseFilesIn(d.Files, r.Root)
+	for _, config := range miseConfigs(names) {
+		var text []byte
+		var tools map[string]string
+		if text, err = read(d.Files, r.Root+"/"+config); err == nil {
+			tools, err = miseTools(config, text)
 		}
+		if err != nil {
+			break
+		}
+		for name, version := range tools {
+			listed = append(listed, Listed{name, version, config, "mise fetches it"})
+		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	for _, pin := range r.Pins {
 		state := "not fetched here"

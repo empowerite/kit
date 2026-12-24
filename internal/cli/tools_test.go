@@ -11,6 +11,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
 	"github.com/empowerite/kit/internal/toolchain"
@@ -45,8 +46,8 @@ func forge(t *testing.T) (*fake.Releases, fake.Downloads) {
 
 func toolsDesk(t *testing.T, presence *fake.Presence) toolchain.Desk {
 	r, d := forge(t)
-	return toolchain.Desk{Dir: "/r", Files: fake.NewFiles(), Git: &fake.Git{RootDir: "/r", Common: "/r/.git"},
-		Releases: r, Downloads: d, Presence: presence}
+	return toolchain.Desk{Dir: "/r", Files: fake.NewFiles(), Git: &fake.Git{RootDir: "/r", CommonDir: "/r/.git"},
+		Releases: r, Downloads: d, Presence: presence, Clock: &fake.Clock{T: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)}}
 }
 
 func runTools(t *testing.T, d toolchain.Desk, args ...string) (int, string, string) {
@@ -77,6 +78,30 @@ func TestToolsAddShowsThePlanAndAppliesItOnceApproved(t *testing.T) {
 	code, out, _ = runTools(t, d, "tools", "add", "shellcheck@0.11.0")
 	if code != 0 || out != "kit: nothing to change: kit.yml and kit.lock hold it already\n" {
 		t.Errorf("tools add of what is pinned = %d, %q", code, out)
+	}
+}
+
+func TestAnApprovalWeakerThanTheMachinesOwnSaysSo(t *testing.T) {
+	typed := &fake.Presence{}
+	typed.Proof.Kind, typed.Proof.Weaker = "typed", true
+	code, out, _ := runTools(t, toolsDesk(t, typed), "tools", "add", "shellcheck")
+	if code != 0 || !strings.Contains(out, "\nkit: approved by a typed answer, which is weaker than the machine's own proof that you are here\n  done") {
+		t.Errorf("tools add approved by a typed answer = %d, %q; want it said to be weaker", code, out)
+	}
+	owner := &fake.Presence{}
+	owner.Proof.Kind = "owner"
+	if code, out, _ := runTools(t, toolsDesk(t, owner), "tools", "add", "shellcheck"); code != 0 || strings.Contains(out, "weaker") {
+		t.Errorf("tools add approved by the machine's own proof = %d, %q; want nothing said of weaker", code, out)
+	}
+	code, out, _ = runTools(t, toolsDesk(t, typed), "tools", "add", "shellcheck", "--json")
+	var got struct {
+		Approval struct {
+			Kind   string
+			Weaker bool
+		}
+	}
+	if json.Unmarshal([]byte(out), &got); code != 0 || got.Approval.Kind != "typed" || !got.Approval.Weaker {
+		t.Errorf("tools add --json approved by a typed answer = %d, %q; want the approval said", code, out)
 	}
 }
 

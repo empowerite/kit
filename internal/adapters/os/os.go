@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -35,12 +36,28 @@ func (Files) Link(target, path string) error {
 	return goos.Symlink(target, path)
 }
 
-func (Files) ReadLink(path string) (string, error)      { return goos.Readlink(path) }
-func (Files) Remove(path string) error                  { return goos.Remove(path) }
-func (Files) Stat(path string) (fs.FileInfo, error)     { return goos.Lstat(path) }
-func (Files) MakeDir(path string) error                 { return goos.MkdirAll(path, 0o755) }
-func (Files) Rename(from, to string) error              { return goos.Rename(from, to) }
-func (Files) Chmod(path string, perm fs.FileMode) error { return goos.Chmod(path, perm) }
+func (Files) ReadLink(path string) (string, error)  { return goos.Readlink(path) }
+func (Files) Remove(path string) error              { return goos.Remove(path) }
+func (Files) Stat(path string) (fs.FileInfo, error) { return goos.Lstat(path) }
+func (Files) Rename(from, to string) error          { return goos.Rename(from, to) }
+
+func (Files) Stamp(path string) (ports.Stamp, error) {
+	info, err := goos.Stat(path)
+	if err != nil {
+		return ports.Stamp{}, err
+	}
+	return stampOf(info.Sys().(*syscall.Stat_t)), nil
+}
+
+func (Files) List(dir string) ([]string, error) {
+	entries, err := goos.ReadDir(dir)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	slices.Sort(names)
+	return names, err
+}
 
 // Clock is the machine's clock.
 type Clock struct{}
@@ -113,9 +130,10 @@ func (Machine) Cache() (string, error) {
 	return dir + "/kit", err
 }
 
-// State is where kit keeps what is the person's, as XDG_STATE_HOME names it, or ~/.local/state.
+// State is where kit keeps what is the person's, such as what they trust: kit's folder in XDG_STATE_HOME, or in
+// ~/.local/state. XDG_STATE_HOME counts only where it is absolute, as the XDG convention says.
 func (Machine) State() (string, error) {
-	if dir := goos.Getenv("XDG_STATE_HOME"); dir != "" {
+	if dir := goos.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
 		return dir + "/kit", nil
 	}
 	home := goos.Getenv("HOME")

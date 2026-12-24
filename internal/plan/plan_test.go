@@ -18,7 +18,7 @@ var ctx = context.Background()
 
 // world gives fake files, and a git whose clone is at /r and tracks nothing.
 func world() (*fake.Files, *fake.Git) {
-	return fake.NewFiles(), &fake.Git{RootDir: "/r", Common: "/r/.git", Tracks: map[string]bool{}}
+	return fake.NewFiles(), &fake.Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{}}
 }
 
 func hash(t *testing.T, p Plan) string {

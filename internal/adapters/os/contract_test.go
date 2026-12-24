@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"testing"
+	"time"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
 	"github.com/empowerite/kit/internal/ports"
@@ -20,6 +21,10 @@ func contract(t *testing.T, f ports.Files, root string) {
 	}
 	if info, err := f.Stat(root + "/d/file"); err != nil || info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm() != 0o444 {
 		t.Errorf("Stat of a file = %v, %v; want a read-only file", info, err)
+	}
+	must(t, f.Write(root+"/empty", nil, 0o644))
+	if got, err := f.Read(root + "/empty"); got == nil || len(got) != 0 || err != nil {
+		t.Errorf("Read of an empty file = %v, %v; want no bytes, and not nil", got, err)
 	}
 	if got, err := f.Read(root + "/d/link"); err != nil || string(got) != "x" {
 		t.Errorf("Read through a link = %q, %v", got, err)
@@ -39,13 +44,56 @@ func contract(t *testing.T, f ports.Files, root string) {
 			t.Errorf("an act on nothing gave %v; want fs.ErrNotExist", err)
 		}
 	}
+	if names, err := f.List(root + "/d"); len(names) != 2 || names[0] != "file" || names[1] != "link" || err != nil {
+		t.Errorf("List = %q, %v; want file and link, sorted", names, err)
+	}
+	if _, err := f.List(root + "/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("List of nothing gave %v; want fs.ErrNotExist", err)
+	}
+	// A stamp holds while nothing changes the file, through a link as well, and a change to it changes the stamp. Two
+	// changes within one tick of a coarse clock can stamp a file alike, which is why kit trusts no stamp that is new.
+	stamp := func(path string) ports.Stamp {
+		t.Helper()
+		s, err := f.Stamp(path)
+		if err != nil || s.Of == "" {
+			t.Fatalf("Stamp(%s) = %v, %v", path, s, err)
+		}
+		return s
+	}
+	must(t, f.Write(root+"/s", []byte("same"), 0o644))
+	first := stamp(root + "/s")
+	must(t, f.Link("s", root+"/to-s"))
+	if again, through := stamp(root+"/s"), stamp(root+"/to-s"); again != first || through != first {
+		t.Errorf("Stamp gave %v, then %v, and %v through a link; want %v each time", first, again, through, first)
+	}
+	must(t, f.Write(root+"/s", []byte("other"), 0o644))
+	if stamp(root+"/s").Of == first.Of {
+		t.Error("Stamp after a write is the stamp before")
+	}
+	if _, err := f.Stamp(root + "/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stamp of nothing gave %v; want fs.ErrNotExist", err)
+	}
 	must(t, f.Remove(root+"/d/file"))
 	must(t, f.Rename(root+"/d", root+"/e"))
 	if _, err := f.Stat(root + "/e/link"); err != nil {
 		t.Errorf("Rename did not move what the directory held: %v", err)
+	}
+	// A directory that holds something already is not replaced, so two who make one at once cannot both win.
+	must(t, f.Write(root+"/f/other", nil, 0o644))
+	if err := f.Rename(root+"/e", root+"/f"); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Rename onto a directory that holds something gave %v; want fs.ErrExist", err)
 	}
 }
 
 func TestTheMachinesFilesKeepTheContract(t *testing.T) { contract(t, Files{}, t.TempDir()) }
 
 func TestTheFakesFilesKeepTheContract(t *testing.T) { contract(t, fake.NewFiles(), "/r") }
+
+func TestTheMachinesStampSaysWhenTheFileChanged(t *testing.T) {
+	dir := t.TempDir()
+	before := time.Now().Add(-time.Second)
+	must(t, Files{}.Write(dir+"/s", nil, 0o644))
+	if s, err := (Files{}).Stamp(dir + "/s"); err != nil || s.Changed.Before(before) || s.Changed.After(time.Now()) {
+		t.Errorf("Stamp = %v, %v; want it changed just now", s, err)
+	}
+}

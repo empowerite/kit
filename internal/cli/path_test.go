@@ -14,7 +14,7 @@ import (
 func pinnedDesk(t *testing.T) toolchain.Desk {
 	t.Helper()
 	d := toolsDesk(t, &fake.Presence{})
-	d.Git = &fake.Git{RootDir: "/r", Common: "/r/.git", Tracks: map[string]bool{}}
+	d.Git = &fake.Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{}}
 	d.Machine = &fake.Machine{OS: "linux", Arch: "amd64", CacheDir: "/cache/kit", Kit: "/usr/bin/kit", Env: []string{"PATH=/usr/bin"}}
 	d.Processes = &fake.Processes{}
 	d.Files.Write("/usr/bin/kit", []byte("kit"), 0o755)
@@ -162,8 +162,13 @@ func TestTrustShowsWhatItCoversAndRecordsIt(t *testing.T) {
 	if code, _, _ := runTools(t, d, "tools", "fetch"); code != 0 {
 		t.Errorf("once trusted, tools fetch = %d", code)
 	}
-	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.11.0\n# changed\n"), 0o644)
-	if code, out, err := runTools(t, d, "trust", "--json"); code != 0 || !strings.Contains(err, "kit.yml changed") || !strings.Contains(out, `"result"`) {
+	// Trust covers kit.yml's tools, and not the rest of it.
+	d.Files.Write("/r/kit.yml", []byte("# a comment\ntools:\n  shellcheck: 0.11.0\n"), 0o644)
+	if code, out, _ := runTools(t, d, "trust"); code != 0 || !strings.HasPrefix(out, "kit trusts this clone already") {
+		t.Errorf("trust of kit.yml with its tools as they were = %d, %q; want nothing to approve", code, out)
+	}
+	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.12.0\n"), 0o644)
+	if code, out, err := runTools(t, d, "trust", "--json"); code != 0 || !strings.Contains(err, "kit.yml's tools changed") || !strings.Contains(out, `"result"`) {
 		t.Errorf("trust --json of a change = %d, %q, %q; want what changed on stderr first", code, out, err)
 	}
 	if code, out, _ := runTools(t, d, "trust"); code != 0 || !strings.HasPrefix(out, "kit trusts this clone already") {
@@ -193,6 +198,18 @@ func TestToolsCheckSaysEachFindingAndItsFix(t *testing.T) {
 	code, out, _ = runTools(t, d, "tools", "check", "--json")
 	if code != 1 || !strings.Contains(out, `"fix": "kit tools lock"`) {
 		t.Errorf("tools check --json = %d, %q", code, out)
+	}
+	// A tool manager kit does not read is noted, and fails nothing, where kit is the tool manager.
+	runTools(t, d, "tools", "lock")
+	d.Files.Write("/r/Brewfile", []byte("brew \"jq\"\n"), 0o644)
+	code, out, _ = runTools(t, d, "tools", "check")
+	if code != 0 || !strings.HasPrefix(out, "note: Brewfile: Homebrew is in use (Brewfile), and kit does not read it yet\n  why  ") ||
+		!strings.Contains(out, "kit tools check: ok") {
+		t.Errorf("tools check with a Brewfile = %d, %q; want it noted, and the check passed", code, out)
+	}
+	code, out, _ = runTools(t, d, "tools", "check", "--json")
+	if code != 0 || !strings.Contains(out, `"notes": [`) || !strings.Contains(out, `"findings": []`) {
+		t.Errorf("tools check --json with a Brewfile = %d, %q", code, out)
 	}
 	d.Git = &fake.Git{Err: errors.New("not a clone")}
 	if code, _, err := runTools(t, d, "tools", "check"); code != 1 || err != "kit: not a clone\n" {

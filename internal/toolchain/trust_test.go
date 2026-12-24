@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,12 +50,12 @@ func TestTrustHoldsForEveryWorktreeOfTheClone(t *testing.T) {
 	yml, _ := d.Files.Read("/r/kit.yml")
 	d.Files.Write("/r/worktrees/7-x/kit.lock", lock, 0o644)
 	d.Files.Write("/r/worktrees/7-x/kit.yml", yml, 0o644)
-	d.Git = &fake.Git{RootDir: "/r/worktrees/7-x", Common: "/r/.git", Tracks: map[string]bool{}}
+	d.Git = &fake.Git{RootDir: "/r/worktrees/7-x", CommonDir: "/r/.git", Tracks: map[string]bool{}}
 	if _, err := Fetch(ctx, d, open(t, d)); err != nil {
 		t.Errorf("in a worktree of a trusted clone, Fetch gave %v", err)
 	}
 	// Another clone is not trusted for it.
-	d.Git = &fake.Git{RootDir: "/r/worktrees/7-x", Common: "/other/.git", Tracks: map[string]bool{}}
+	d.Git = &fake.Git{RootDir: "/r/worktrees/7-x", CommonDir: "/other/.git", Tracks: map[string]bool{}}
 	if _, err := Fetch(ctx, d, open(t, d)); err == nil {
 		t.Error("in another clone, Fetch ran with no trust")
 	}
@@ -103,7 +104,7 @@ func TestAChangedPinAsksAgainAndSaysWhatChanged(t *testing.T) {
 	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
 	d.Files.Remove("/r/kit.yml")
 	_, changes, _ = TrustPlan(ctx, d, open(t, d))
-	if said := strings.Join(changes, "\n"); !strings.Contains(said, "shellcheck is no longer pinned") || !strings.Contains(said, "kit.yml is gone") {
+	if said := strings.Join(changes, "\n"); !strings.Contains(said, "shellcheck is no longer pinned") || !strings.Contains(said, "kit.yml's tools are gone") {
 		t.Errorf("TrustPlan said %q", said)
 	}
 }
@@ -213,8 +214,9 @@ func TestTrustSaysWhatItCannotRead(t *testing.T) {
 }
 
 func TestTrustCoversEveryFileMiseReadsFromTheClone(t *testing.T) {
-	for _, name := range []string{"mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml", ".config/mise.toml",
-		".config/mise/config.toml", "mise/config.toml", ".config/mise/config.local.toml", ".tool-versions", "mise.lock"} {
+	// Every file mise reads by any MISE_ENV, as mise.ci.toml, which kit's files once could not list.
+	for _, name := range append(slices.Clone(misePaths), ".mise.local.toml", ".config/mise/config.local.toml",
+		"mise.ci.local.toml", ".config/mise.ci.toml", ".mise/conf.d/x.toml") {
 		d := pinned(t)
 		d.Once = false
 		trust(t, d)
@@ -222,6 +224,73 @@ func TestTrustCoversEveryFileMiseReadsFromTheClone(t *testing.T) {
 		if err := Allowed(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "has changed since") {
 			t.Errorf("with %s new, Allowed gave %v; want that what was trusted has changed", name, err)
 		}
+		if _, changes, _ := TrustPlan(ctx, d, open(t, d)); !slices.Contains(changes, name+" is new") {
+			t.Errorf("with %s new, TrustPlan said %q; want it named as new", name, changes)
+		}
+	}
+}
+
+func TestTrustCoversMisesFilesInEachFolderBetweenTheRootAndWhereKitRuns(t *testing.T) {
+	d := pinned(t)
+	d.Once = false
+	d.Git.(*fake.Git).Below = "sub/deeper"
+	trust(t, d)
+	for _, name := range []string{"/r/sub/mise.toml", "/r/sub/deeper/.config/mise.toml"} {
+		d.Files.Write(name, []byte("[tools]\n\"ubi:someone/else\" = \"1\"\n"), 0o644)
+		if err := Allowed(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "has changed since") {
+			t.Errorf("with %s new, Allowed gave %v; want that what was trusted has changed", name, err)
+		}
+		trust(t, d)
+	}
+	d.Files.Write("/r/sub/deeper/.config/mise.toml", []byte("[tools]\n"), 0o644)
+	var changes []string
+	if _, changes, _ = TrustPlan(ctx, d, open(t, d)); !slices.Contains(changes, "sub/deeper/.config/mise.toml changed") {
+		t.Errorf("TrustPlan said %q; want the folder's file named by its path from the root", changes)
+	}
+	// A folder elsewhere in the clone is not where mise reads from, here.
+	d.Git.(*fake.Git).Below = ""
+	d.Files.Write("/r/other/mise.toml", []byte("[tools]\n"), 0o644)
+	if _, changes, _ = TrustPlan(ctx, d, open(t, d)); slices.ContainsFunc(changes, func(c string) bool { return strings.HasPrefix(c, "other/") }) {
+		t.Errorf("TrustPlan from the root said %q; want nothing of other/", changes)
+	}
+	d.Git.(*fake.Git).Below = "sub"
+	d.Files.(*fake.Files).Fail["list /r/sub"] = errors.New("broken")
+	d.Files.(*fake.Files).Fail["stat /r/sub"] = errors.New("broken")
+	if err := Allowed(ctx, d, open(t, d)); err == nil {
+		t.Error("Allowed with a folder between the root and where kit runs unreadable gave no error")
+	}
+}
+
+func TestNoNameOfAFilePassesForAnotherFilesLine(t *testing.T) {
+	a := Covered{Files: map[string]string{"mise.toml": "sha256:1", "mise.lock": "sha256:2"}}
+	b := Covered{Files: map[string]string{"mise.lock sha256:2\nmise.toml": "sha256:1"}}
+	if a.digest() == b.digest() {
+		t.Error("two sets of files with names that run together have one digest")
+	}
+}
+
+func TestTrustCoversKitYmlsToolsAndNotTheRestOfIt(t *testing.T) {
+	d := pinned(t)
+	d.Once = false
+	trust(t, d)
+	d.Files.Write("/r/kit.yml", []byte("# what the repository pins\ntools:\n  shellcheck: \"0.11.0\"\n"), 0o644)
+	if err := Allowed(ctx, d, open(t, d)); err != nil {
+		t.Errorf("with kit.yml's tools as they were, Allowed gave %v; want the trust to hold", err)
+	}
+	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck:\n    version: \"0.11.0\"\n    github: someone/else\n"+
+		"    tag: v{version}\n    files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n"+
+		"    program: p\n"), 0o644)
+	if err := Allowed(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "has changed since") {
+		t.Errorf("with kit.yml's entry of shellcheck changed, Allowed gave %v; want that it has changed", err)
+	}
+	_, changes, _ := TrustPlan(ctx, d, open(t, d))
+	if !slices.Contains(changes, "kit.yml's tools changed") {
+		t.Errorf("TrustPlan said %q; want kit.yml's tools named as changed", changes)
+	}
+	d.Files.(*fake.Files).Fail["list /r"] = errors.New("broken")
+	d.Files.(*fake.Files).Fail["stat /r"] = errors.New("broken")
+	if err := Allowed(ctx, d, open(t, d)); err == nil {
+		t.Error("Allowed with the root unreadable gave no error")
 	}
 }
 

@@ -65,7 +65,8 @@ func EntryOf(pin Pin, list map[string]Entry) Entry {
 }
 
 // CheckLock holds kit.yml's pins and kit.lock to each other: every pin is locked at its version, from the entry in
-// use, with a file and both digests for every platform, and the lock holds nothing else.
+// use, with a file and both digests for every platform, each file the one its entry names, and the lock holds nothing
+// else.
 func CheckLock(pins []Pin, list map[string]Entry, lock Lock) []Finding {
 	var found []Finding
 	relock := func(what, why string) {
@@ -95,12 +96,20 @@ func CheckLock(pins []Pin, list map[string]Entry, lock Lock) []Finding {
 				"the files the lock names are not those the entry now names")
 			continue
 		}
+		tag := expand(entry.Tag, pin.Version, "")
 		for _, p := range Platforms {
 			f, ok := l.Files[p]
+			file := expand(entry.Files[p], pin.Version, "")
 			switch {
 			case !ok || f.URL == "" || f.Digest == "":
 				relock(fmt.Sprintf("kit.lock holds no file of %s for %s", pin.Name, p),
 					"a machine of that platform has nothing to fetch")
+			case !released(f.URL, entry.GitHub, tag, file):
+				relock(fmt.Sprintf("kit.lock fetches %s for %s from %s, which is not the file its entry names", pin.Name, p, f.URL),
+					"the lock would fetch what no pin names; its digest holds the bytes, and not where they come from")
+			case f.Program != expand(entry.Program, pin.Version, file):
+				relock(fmt.Sprintf("kit.lock runs %s for %s from %s in its file, and its entry names %s", pin.Name, p,
+					f.Program, expand(entry.Program, pin.Version, file)), "the lock would run what no pin names")
 			case f.ProgramDigest == "":
 				relock(fmt.Sprintf("kit.lock holds no digest of %s's program for %s", pin.Name, p),
 					"kit cannot check the program before it runs it")

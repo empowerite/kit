@@ -24,7 +24,8 @@ commands:
       Pins a tool in kit.yml, at the version given, or at its newest release, and locks it in kit.lock for macOS and
       Linux, each on arm64 and x86-64. For each platform kit downloads the tool's file, takes its sha256, and holds
       it to the digest GitHub keeps and to the checksum the tool publishes; a digest nothing confirms is refused. It
-      shows its plan, and changes nothing until you approve it.
+      shows its plan, and changes nothing until you approve it. Where mise is in use, it refuses: pin the tool in
+      mise's own file.
     options:
       - name: unconfirmed
         help: pin a file that neither GitHub nor the tool confirms, on kit's own download alone
@@ -103,11 +104,11 @@ commands:
   - words: [trust]
     summary: trust what this clone asks kit to fetch and run
     help: |
-      kit fetches and runs nothing in a clone until you trust it. This shows what the trust covers (kit.yml and
-      kit.lock, mise's files, and the .envrc), and what changed since you last trusted the clone: which tool, which
-      version, and which addresses. Once you approve, with proof that you are here, kit trusts the clone and all of
-      its worktrees while those files hold what they hold now, and asks again when they change. Where there is an
-      .envrc, the same act runs direnv allow, so you trust once.
+      kit fetches and runs nothing in a clone until you trust it. This shows what the trust covers (kit.yml's tools,
+      kit.lock, every file of mise's, and the .envrc), and what changed since you last trusted the clone: which
+      tool, which version, and which addresses. Once you approve, with proof that you are here, kit trusts the clone
+      and all of its worktrees while those files hold what they hold now, and asks again when they change. Where
+      there is an .envrc, the same act runs direnv allow, so you trust once.
     options:
       - name: plan
         help: print the plan, and change nothing
@@ -116,7 +117,8 @@ commands:
     summary: check that a desk and CI run the same tools
     help: |
       Holds the repository's tools to the charter's bar: each pinned, and locked by its digest for macOS and Linux,
-      each on arm64 and x86-64. Where mise is in use, it checks mise.toml and mise.lock, and changes neither; where
-      kit is the tool manager, kit.yml and kit.lock. It names a tool manager it does not read yet, and, where there is
-      nothing to work from, says so. Each finding says what is wrong, why, and the fix. It ends in failure where it
-      finds one.
+      each on arm64 and x86-64. Where mise is in use, it checks each of mise's files that is checked in against the
+      lock beside it, and that mise refuses a tool its lock does not name, and changes none of them; where kit is the
+      tool manager, kit.yml and kit.lock. It names a tool manager it does not read yet: where kit is the tool manager,
+      as a note, which fails nothing. Where there is nothing to work from, it says so. Each finding says what is
+      wrong, why, and the fix. It ends in failure where it finds one.

@@ -21,12 +21,20 @@ type Files interface {
 	Remove(path string) error
 	// Stat says what is at path, and does not follow a link there.
 	Stat(path string) (fs.FileInfo, error)
-	// MakeDir makes a directory, and those above it.
-	MakeDir(path string) error
+	// List gives the names of what a directory holds, sorted.
+	List(dir string) ([]string, error)
 	// Rename moves a file or a directory to a new path.
 	Rename(from, to string) error
-	// Chmod sets a file's permissions.
-	Chmod(path string, perm fs.FileMode) error
+	// Stamp says what the system keeps of the file at path, following a link there, that any change to the file
+	// changes.
+	Stamp(path string) (Stamp, error)
+}
+
+// Stamp is what the system keeps of a file that any change to it changes: its device and inode, its size, and when
+// it was last modified and last changed. No program of the person's can set a file's change time back.
+type Stamp struct {
+	Of      string    // the device, inode, size, and both times, in one string to compare
+	Changed time.Time // when the file last changed
 }
 
 // Clock is the time.
@@ -36,9 +44,12 @@ type Clock interface {
 
 // Git is what kit asks of git.
 type Git interface {
-	// Root gives the root of the working tree that holds dir, and the clone's common directory, which every worktree
-	// of the clone shares.
-	Root(ctx context.Context, dir string) (root, common string, err error)
+	// Root gives the root of the working tree that holds dir, the folder dir is by its path from the root, "" at the
+	// root itself, and the clone's common directory, which every worktree of the clone shares.
+	Root(ctx context.Context, dir string) (root, below, common string, err error)
+	// Common gives the common directory of the clone whose working tree has its root at root, as Root gives it, from
+	// the files git keeps there, without starting git.
+	Common(root string) (string, error)
 	// Tracked says whether git tracks the file at path, a path from the root.
 	Tracked(ctx context.Context, root, path string) (bool, error)
 }
@@ -46,8 +57,8 @@ type Git interface {
 // Proof is the proof that a person is there: how it was given, and whether it is weaker than the machine's own, as a
 // typed answer at a terminal is.
 type Proof struct {
-	Kind   string // "touch-id", "password", or "typed"
-	Weaker bool
+	Kind   string `json:"kind"` // "owner", the machine's own proof of its owner, or "typed"
+	Weaker bool   `json:"weaker"`
 }
 
 // Presence asks the machine to prove that the person is there, for the reason given, which names what is approved.
@@ -101,13 +112,14 @@ type Asset struct {
 
 // Releases reads a forge's releases of a repository.
 type Releases interface {
-	// Asset gives the file of that name of the release with that tag.
-	Asset(ctx context.Context, repo, tag, name string) (Asset, error)
+	// Assets gives the files of the release with that tag, by their names.
+	Assets(ctx context.Context, repo, tag string) (map[string]Asset, error)
 	// Newest gives the tag of the repository's newest release.
 	Newest(ctx context.Context, repo string) (string, error)
 }
 
 // Downloads fetches what an address holds.
 type Downloads interface {
-	Get(ctx context.Context, url string) ([]byte, error)
+	// Get gives what the address holds, and refuses it where it holds more than limit bytes.
+	Get(ctx context.Context, url string, limit int64) ([]byte, error)
 }

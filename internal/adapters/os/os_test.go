@@ -49,9 +49,14 @@ func TestFilesDoWhatTheFakeDoes(t *testing.T) {
 	if got, _ := f.Read(dir + "/a/link"); string(got) != "x" {
 		t.Errorf("Read through a link = %q; want x", got)
 	}
-	must(t, f.MakeDir(dir+"/d/e"))
+	must(t, f.Write(dir+"/d/e/f", nil, 0o644))
 	must(t, f.Rename(dir+"/d", dir+"/moved"))
-	must(t, f.Chmod(dir+"/a/b/c", 0o644))
+	if names, err := f.List(dir + "/moved/e"); len(names) != 1 || names[0] != "f" || err != nil {
+		t.Errorf("List = %q, %v; want f", names, err)
+	}
+	if _, err := f.List(dir + "/none"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("List of nothing gave %v; want fs.ErrNotExist", err)
+	}
 	must(t, f.Remove(dir+"/a/b/c"))
 	if _, err := f.Read(dir + "/a/b/c"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Read of what was removed gave %v; want fs.ErrNotExist", err)
@@ -127,13 +132,16 @@ func TestMachineSaysWhereKitRuns(t *testing.T) {
 		t.Errorf("Platform = %q", p)
 	}
 	t.Setenv("XDG_STATE_HOME", "/state")
+	t.Setenv("HOME", "/home/a")
 	if s, err := m.State(); s != "/state/kit" || err != nil {
 		t.Errorf("State = %q, %v; want /state/kit", s, err)
 	}
-	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "/home/a")
-	if s, _ := m.State(); s != "/home/a/.local/state/kit" {
-		t.Errorf("State = %q; want under HOME", s)
+	// A relative XDG_STATE_HOME counts for nothing, as the XDG convention says.
+	for _, dir := range []string{"", "state"} {
+		t.Setenv("XDG_STATE_HOME", dir)
+		if s, err := m.State(); s != "/home/a/.local/state/kit" || err != nil {
+			t.Errorf("with XDG_STATE_HOME=%q, State = %q, %v; want under HOME", dir, s, err)
+		}
 	}
 	t.Setenv("XDG_CACHE_HOME", "/cache")
 	if c, err := m.Cache(); !strings.HasSuffix(c, "/kit") || err != nil {
