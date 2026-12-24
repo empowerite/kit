@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -110,26 +112,70 @@ type release struct {
 }
 
 func (r Releases) release(ctx context.Context, repo, path, missing string) (release, error) {
-	headers := map[string]string{"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-	if r.token != "" {
-		headers["Authorization"] = "Bearer " + r.token
-	}
 	var got release
-	status, body, err := get(ctx, r.client, "https://api.github.com/repos/"+repo+"/releases/"+path, headers, asked)
+	return got, api(ctx, r.client, r.token, repo, "/releases/"+path, missing, &got)
+}
+
+// api asks GitHub's API for what path holds of repo, with token where there is one, and reads its answer into into.
+// A repository or a thing that GitHub does not have is the missing words.
+func api(ctx context.Context, c *http.Client, token, repo, path, missing string, into any) error {
+	headers := map[string]string{"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
+	}
+	status, body, err := get(ctx, c, "https://api.github.com/repos/"+repo+path, headers, asked)
 	switch {
 	case err != nil:
-		return got, fmt.Errorf("github: %w", err)
+		return fmt.Errorf("github: %w", err)
 	case status == http.StatusNotFound:
-		return got, fmt.Errorf("github: %s has %s", repo, missing)
+		return fmt.Errorf("github: %s has %s", repo, missing)
 	case status != http.StatusOK:
 		var said struct{ Message string }
 		json.Unmarshal(body, &said)
-		return got, fmt.Errorf("github: %s: %d: %s", repo, status, said.Message)
+		return fmt.Errorf("github: %s: %d: %s", repo, status, said.Message)
 	}
-	if err := json.Unmarshal(body, &got); err != nil {
-		return got, fmt.Errorf("github: %s: %w", repo, err)
+	if err := json.Unmarshal(body, into); err != nil {
+		return fmt.Errorf("github: %s: %w", repo, err)
 	}
-	return got, nil
+	return nil
+}
+
+// Changes is GitHub's pull requests, read through its API, with a token where there is one.
+type Changes struct {
+	client *http.Client
+	token  string
+}
+
+// NewChanges gives GitHub's pull requests, asked with token, or with none where it is "". m is nil for the real
+// GitHub.
+func NewChanges(token string, m *Memory) Changes { return Changes{client(m, asking), token} }
+
+// Of asks for the pull requests of every state whose head is branch in repo itself, newest first, as GitHub gives
+// them. A branch has few, so one page of a hundred holds them.
+func (c Changes) Of(ctx context.Context, repo, branch string) ([]ports.Change, error) {
+	owner, _, _ := strings.Cut(repo, "/")
+	query := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {"100"}}
+	var got []struct {
+		Number int     `json:"number"`
+		State  string  `json:"state"`
+		Merged *string `json:"merged_at"`
+		URL    string  `json:"html_url"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := api(ctx, c.client, c.token, repo, "/pulls?"+query.Encode(), "no such repository, or none this token can read", &got); err != nil {
+		return nil, err
+	}
+	changes := []ports.Change{}
+	for _, pr := range got {
+		state := pr.State
+		if pr.Merged != nil {
+			state = "merged"
+		}
+		changes = append(changes, ports.Change{Number: pr.Number, State: state, Head: pr.Head.SHA, URL: pr.URL})
+	}
+	return changes, nil
 }
 
 func (r Releases) Assets(ctx context.Context, repo, tag string) (map[string]ports.Asset, error) {

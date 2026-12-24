@@ -18,6 +18,7 @@ import (
 	"github.com/empowerite/kit/internal/cli"
 	"github.com/empowerite/kit/internal/data"
 	"github.com/empowerite/kit/internal/toolchain"
+	"github.com/empowerite/kit/internal/works"
 )
 
 // build gives what Go recorded of this build. A test stands in for it.
@@ -30,35 +31,47 @@ var exit = os.Exit
 var commands = cli.Commands
 
 // handlers does each command, by its words joined by a space.
-var handlers = both(map[string]cli.Handler{
+var handlers = joined(map[string]cli.Handler{
 	"version":   version,
 	"data show": dataShow,
-}, cli.Tools(desk))
+}, cli.Tools(desk), cli.Works(worksDesk))
 
-// both gives the handlers of both maps.
-func both(a, b map[string]cli.Handler) map[string]cli.Handler {
-	maps.Copy(a, b)
-	return a
+// joined gives the handlers of every map.
+func joined(first map[string]cli.Handler, rest ...map[string]cli.Handler) map[string]cli.Handler {
+	for _, m := range rest {
+		maps.Copy(first, m)
+	}
+	return first
+}
+
+// token gives the token kit asks GitHub's API with, from GH_TOKEN or GITHUB_TOKEN, or "" where there is none.
+func token() string {
+	if token := os.Getenv("GH_TOKEN"); token != "" {
+		return token
+	}
+	return os.Getenv("GITHUB_TOKEN")
 }
 
 // desk gives the machine kit runs on, with the real systems wired in.
 func desk() (toolchain.Desk, error) {
 	dir, err := os.Getwd()
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
 	return toolchain.Desk{
 		Dir:       dir,
 		Files:     kitos.Files{},
 		Git:       git.New(kitos.Processes{}),
-		Releases:  github.NewReleases(token, nil),
+		Releases:  github.NewReleases(token(), nil),
 		Downloads: github.NewDownloads(nil),
 		Presence:  kitos.NewPresence(),
 		Machine:   kitos.Machine{},
 		Processes: kitos.Processes{},
 		Clock:     kitos.Clock{},
 	}, err
+}
+
+// worksDesk gives the machine kit runs on, as tidying its works sees it.
+func worksDesk() (works.Desk, error) {
+	d, err := desk()
+	return works.Desk{Dir: d.Dir, Files: d.Files, Git: d.Git, Changes: github.NewChanges(token(), nil)}, err
 }
 
 func main() {

@@ -16,6 +16,8 @@ import (
 // say it of the real ones.
 var _ ports.Files = NewFiles()
 
+var ctx = context.Background()
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -309,5 +311,125 @@ func TestEachChangeToAFileChangesItsStamp(t *testing.T) {
 	f.Fail["stamp /a"] = errors.New("broken")
 	if _, err := f.Stamp("/a"); err == nil {
 		t.Error("Stamp with Fail gave no error")
+	}
+}
+
+// clone gives a fake git with a checkout of main at /r, and a tree at /r/w with the branch w out.
+func clone() *Git {
+	return &Git{RootDir: "/r",
+		Trees: []ports.Worktree{{Path: "/r", Head: "a", Branch: "main", Main: true}, {Path: "/r/w", Head: "b", Branch: "w"}},
+		Heads: map[string]string{"main": "a", "w": "b"}, Dirt: map[string]bool{}, Kept: map[string]bool{"b": true},
+		Remotes: map[string]string{"origin": "git@github.com:o/r.git"}, Tracking: map[string]string{"origin/main": "c"},
+		Defaults: map[string]string{"origin": "main"}, Fails: map[string]error{}}
+}
+
+func TestTheFakeGitReadsWhatItIsGiven(t *testing.T) {
+	var _ ports.Git = &Git{}
+	g := clone()
+	g.Dirt["/r/w"] = true
+	if trees, err := g.Worktrees(ctx, "/r"); len(trees) != 2 || err != nil {
+		t.Errorf("Worktrees = %+v, %v", trees, err)
+	}
+	if b, err := g.Branches(ctx, "/r"); !reflect.DeepEqual(b, []ports.Branch{{Name: "main", Tip: "a"}, {Name: "w", Tip: "b"}}) || err != nil {
+		t.Errorf("Branches = %+v, %v; want them sorted", b, err)
+	}
+	if dirty, _ := g.Dirty(ctx, "/r/w"); !dirty {
+		t.Error("Dirty of a tree Dirt names gave false")
+	}
+	g.Ignores = map[string][]string{"/r/w": {".env"}}
+	if files, err := g.Ignored(ctx, "/r/w"); len(files) != 1 || err != nil {
+		t.Errorf("Ignored = %q, %v", files, err)
+	}
+	if held, _ := g.Held(ctx, "/r", "b"); !held {
+		t.Error("Held of a commit Kept names gave false")
+	}
+	if url, err := g.Remote(ctx, "/r", "origin"); url != "git@github.com:o/r.git" || err != nil {
+		t.Errorf("Remote = %q, %v", url, err)
+	}
+	if branch, err := g.Default(ctx, "/r", "origin"); branch != "main" || err != nil {
+		t.Errorf("Default = %q, %v", branch, err)
+	}
+	if _, err := g.Remote(ctx, "/r", "up"); err == nil {
+		t.Error("Remote of a remote there is none of gave no error")
+	}
+	if _, err := g.Default(ctx, "/r", "up"); err == nil {
+		t.Error("Default of a remote there is none of gave no error")
+	}
+}
+
+func TestTheFakeGitsActsRefuseAsGitDoes(t *testing.T) {
+	g := clone()
+	g.Trees = append(g.Trees, ports.Worktree{Path: "/r/l", Branch: "l", Locked: true}, ports.Worktree{Path: "/gone", Branch: "g", Gone: true})
+	g.Heads["g"] = "g"
+	g.Dirt["/r/w"] = true
+	for path, said := range map[string]string{"/none": "is not a working tree", "/r": "is a main working tree",
+		"/r/l": "locked", "/r/w": "modified or untracked"} {
+		if err := g.RemoveWorktree(ctx, "/r", path); err == nil || !strings.Contains(err.Error(), said) {
+			t.Errorf("RemoveWorktree(%s) gave %v; want %q", path, err, said)
+		}
+	}
+	for branch, said := range map[string]string{"none": "there is no branch", "w": "used by a worktree"} {
+		if err := g.DeleteBranch(ctx, "/r", branch, g.Heads[branch]); err == nil || !strings.Contains(err.Error(), said) {
+			t.Errorf("DeleteBranch(%s) gave %v; want %q", branch, err, said)
+		}
+	}
+	if err := g.DeleteBranch(ctx, "/r", "w", "x"); err == nil || !strings.Contains(err.Error(), "points to b now") {
+		t.Errorf("DeleteBranch of a branch that moved gave %v", err)
+	}
+	g.Dirt["/r/w"] = false
+	fetched := false
+	g.Fetched = func(*Git) { fetched = true }
+	for _, err := range []error{g.Fetch(ctx, "/r", "origin"), g.RemoveWorktree(ctx, "/r", "/r/w"), g.PruneWorktrees(ctx, "/r"),
+		g.DeleteBranch(ctx, "/r", "w", "b"), g.DeleteBranch(ctx, "/r", "g", "g"), g.FastForward(ctx, "/r", "main", "origin/main")} {
+		must(t, err)
+	}
+	want := []string{"fetch origin", "remove /r/w", "prune", "delete w", "delete g", "forward /r main origin/main"}
+	if !fetched || !reflect.DeepEqual(g.Did, want) || g.Heads["main"] != "c" || g.Trees[0].Head != "c" || len(g.Trees) != 2 {
+		t.Errorf("the acts did %q, leaving %+v and %+v", g.Did, g.Trees, g.Heads)
+	}
+	g.Fetched = nil
+	must(t, g.Fetch(ctx, "/r", "origin"))
+	// An act that Fails names fails, and is not kept as done.
+	for _, act := range []string{"fetch origin", "remove /r/l", "prune", "delete x", "forward /r main origin/main"} {
+		g.Fails[act] = errors.New("broken")
+	}
+	g.Trees[1].Locked = false
+	g.Heads["x"] = "x"
+	for _, err := range []error{g.Fetch(ctx, "/r", "origin"), g.RemoveWorktree(ctx, "/r", "/r/l"), g.PruneWorktrees(ctx, "/r"),
+		g.DeleteBranch(ctx, "/r", "x", "x"), g.FastForward(ctx, "/r", "main", "origin/main")} {
+		if err == nil {
+			t.Error("an act Fails names gave no error")
+		}
+	}
+	if len(g.Did) != len(want)+1 {
+		t.Errorf("failed acts were kept as done: %q", g.Did)
+	}
+}
+
+func TestTheFakeChangesGiveWhatTheyHold(t *testing.T) {
+	var _ ports.Changes = &Changes{}
+	c := &Changes{Held: map[string][]ports.Change{"o/r w": {{Number: 1, State: "merged"}}}}
+	if got, err := c.Of(ctx, "o/r", "w"); len(got) != 1 || err != nil || !reflect.DeepEqual(c.Asked, []string{"o/r w"}) {
+		t.Errorf("Of = %+v, %v, asked %q", got, err, c.Asked)
+	}
+}
+
+func TestAFakeCloneIsMadeWorkByWork(t *testing.T) {
+	g := NewClone("/r", "https://github.com/o/r.git").Work("w", "b", "/r/w").Work("x", "c", "")
+	if len(g.Trees) != 2 || g.Trees[1] != (ports.Worktree{Path: "/r/w", Head: "b", Branch: "w"}) || g.Heads["x"] != "c" ||
+		g.Tracking["origin/main"] != "m" || g.Defaults["origin"] != "main" {
+		t.Errorf("NewClone and Work gave %+v", g)
+	}
+	// A read that Fails names is done as many times as Before says, and fails after.
+	g.Fails["branches"], g.Before["branches"] = errors.New("broken"), 1
+	if _, err := g.Branches(ctx, "/r"); err != nil {
+		t.Errorf("the first read gave %v", err)
+	}
+	if _, err := g.Branches(ctx, "/r"); err == nil {
+		t.Error("the second read gave no error")
+	}
+	c := (&Changes{}).Put("o/r", "w", 1, "merged", "b").Put("o/r", "w", 2, "open", "b2")
+	if got, _ := c.Of(ctx, "o/r", "w"); len(got) != 2 || got[1].State != "open" {
+		t.Errorf("Put gave %+v", got)
 	}
 }

@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
+	"github.com/empowerite/kit/internal/cli"
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/toolchain"
+	"github.com/empowerite/kit/internal/works"
 )
 
 // TestShellcheckPinnedFetchedAndRunForReal pins shellcheck against the real GitHub, approved here as a test may,
@@ -84,5 +86,66 @@ func TestShellcheckPinnedFetchedAndRunForReal(t *testing.T) {
 	status := exec.Command("git", "-C", repo, "status", "--porcelain", "--untracked-files=all")
 	if out, _ := status.Output(); strings.Contains(string(out), ".kit/") {
 		t.Errorf("git sees what kit placed: %s", out)
+	}
+}
+
+// TestTidyForReal sweeps a real clone with real git: GitHub stands in as a fake that says each work's change merged,
+// and origin, which names GitHub, fetches from a folder of the test's.
+func TestTidyForReal(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	git := func(in string, args ...string) string {
+		t.Helper()
+		all := append([]string{"-C", in, "-c", "user.name=kit", "-c", "user.email=kit@example.com", "-c", "commit.gpgsign=false"}, args...)
+		out, err := exec.Command("git", all...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git(dir, "init", "-q", "--bare", "-b", "main", "origin.git")
+	git(dir, "clone", "-q", dir+"/origin.git", "c")
+	c := dir + "/c"
+	git(c, "remote", "set-url", "origin", "https://github.com/o/r.git")
+	git(c, "config", "url."+dir+"/origin.git.insteadOf", "https://github.com/o/r.git")
+	git(c, "commit", "-q", "--allow-empty", "-m", "one")
+	git(c, "push", "-q", "origin", "main")
+	git(c, "remote", "set-head", "origin", "--auto")
+	changes := &fake.Changes{}
+	for i, name := range []string{"done", "dirty", "unpushed"} {
+		tree := c + "/worktrees/" + name
+		git(c, "worktree", "add", "-q", "-b", name, tree)
+		git(tree, "commit", "-q", "--allow-empty", "-m", name)
+		git(tree, "push", "-q", "origin", name)
+		changes.Put("o/r", name, i+1, "merged", git(tree, "rev-parse", "HEAD"))
+	}
+	if err := os.WriteFile(c+"/worktrees/dirty/new", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(c+"/worktrees/unpushed", "commit", "-q", "--allow-empty", "-m", "after")
+	done := git(c, "rev-parse", "done")
+	// GitHub deletes a branch once its change merges, and main moves on.
+	git(dir, "clone", "-q", dir+"/origin.git", "other")
+	git(dir+"/other", "commit", "-q", "--allow-empty", "-m", "two")
+	git(dir+"/other", "push", "-q", "origin", "main", ":done", ":unpushed")
+
+	d, err := worksDesk()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Dir, d.Changes = c, changes
+	all, _ := cli.Commands()
+	var stdout, stderr strings.Builder
+	code := cli.Run(context.Background(), all, cli.Works(func() (works.Desk, error) { return d, nil }), []string{"tidy"}, &stdout, &stderr)
+	out := stdout.String()
+	if code != 0 || !strings.Contains(out, "dirty     worktrees/dirty     dirty") ||
+		!strings.Contains(out, "unpushed  worktrees/unpushed  unpushed") || !strings.Contains(out, "git branch done "+done) {
+		t.Fatalf("kit tidy gave %d:\n%s%s", code, out, stderr.String())
+	}
+	if _, err := os.Stat(c + "/worktrees/done"); !os.IsNotExist(err) {
+		t.Errorf("the tree of done is still there: %v", err)
+	}
+	branches := git(c, "branch", "--format=%(refname:short)")
+	if branches != "dirty\nmain\nunpushed" || git(c, "rev-parse", "main") != git(c, "rev-parse", "origin/main") {
+		t.Errorf("after kit tidy, the branches are %q, and main is at %s", branches, git(c, "rev-parse", "main"))
 	}
 }
