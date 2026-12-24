@@ -470,3 +470,32 @@ func TestToolsListsTheToolsOfEachFileOfMises(t *testing.T) {
 		t.Error("Tools with the root unreadable gave no error")
 	}
 }
+
+func TestMiseFilesAreFoundInAnyCaseAndOnlyByPlainNames(t *testing.T) {
+	// A file system that ignores case gives MISE.toml to mise as mise.toml, so kit takes it as mise's too.
+	d, _ := desk(t)
+	for _, name := range []string{"MISE.toml", ".Mise.Local.TOML", ".config/Mise.CI.toml", "mise/CONFIG.toml",
+		".config/mise/conf.d/A.TOML", "mise.a b.toml", "mise.a\nb.toml", ".config/mise/conf.d/a b.toml"} {
+		d.Files.Write("/r/"+name, nil, 0o644)
+	}
+	got, err := miseFilesIn(d.Files, "/r")
+	want := []string{".Mise.Local.TOML", "MISE.toml", ".config/Mise.CI.toml", "mise/CONFIG.toml", ".config/mise/conf.d/A.TOML"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("miseFilesIn = %q, %v; want %q", got, err, want)
+	}
+	if !local(".Mise.Local.TOML") || local("MISE.toml") || !envOf(".config/Mise.CI.toml") || envOf("mise.local.toml") ||
+		envOf(".config/mise/conf.d/a.ci.toml") || !reflect.DeepEqual(miseConfigs(got), got) {
+		t.Error("local, envOf, or miseConfigs judges a name by its case")
+	}
+}
+
+func TestOnlyAFileReadForEveryMiseEnvSetsLockedModeForAll(t *testing.T) {
+	d := mised(t, strings.Replace(jigToml, "[tool_config]\nlocked = true\n", "", 1), jigLock)
+	d.Files.Write("/r/mise.ci.toml", []byte("[tool_config]\nlocked = true\n\n[tools]\n"), 0o644)
+	d.Files.Write("/r/mise.ci.lock", []byte(""), 0o644)
+	d.Git.(*fake.Git).Tracks["mise.ci.lock"] = true
+	found, _, err := CheckAll(ctx, d, open(t, d), nil)
+	if err != nil || !reflect.DeepEqual(whats(found), []string{"mise does not refuse a tool its lock does not name"}) {
+		t.Errorf("CheckAll with locked mode set for MISE_ENV=ci alone found %q, %v; want it not set", whats(found), err)
+	}
+}

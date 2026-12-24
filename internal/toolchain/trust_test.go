@@ -230,6 +230,45 @@ func TestTrustCoversEveryFileMiseReadsFromTheClone(t *testing.T) {
 	}
 }
 
+func TestTrustCoversMisesFilesInEachFolderBetweenTheRootAndWhereKitRuns(t *testing.T) {
+	d := pinned(t)
+	d.Once = false
+	d.Dir = "/r/sub/deeper"
+	trust(t, d)
+	for _, name := range []string{"/r/sub/mise.toml", "/r/sub/deeper/.config/mise.toml"} {
+		d.Files.Write(name, []byte("[tools]\n\"ubi:someone/else\" = \"1\"\n"), 0o644)
+		if err := Allowed(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "has changed since") {
+			t.Errorf("with %s new, Allowed gave %v; want that what was trusted has changed", name, err)
+		}
+		trust(t, d)
+	}
+	d.Files.Write("/r/sub/deeper/.config/mise.toml", []byte("[tools]\n"), 0o644)
+	var changes []string
+	if _, changes, _ = TrustPlan(ctx, d, open(t, d)); !slices.Contains(changes, "sub/deeper/.config/mise.toml changed") {
+		t.Errorf("TrustPlan said %q; want the folder's file named by its path from the root", changes)
+	}
+	// A folder elsewhere in the clone is not where mise reads from, here.
+	d.Dir = "/r"
+	d.Files.Write("/r/other/mise.toml", []byte("[tools]\n"), 0o644)
+	if _, changes, _ = TrustPlan(ctx, d, open(t, d)); slices.ContainsFunc(changes, func(c string) bool { return strings.HasPrefix(c, "other/") }) {
+		t.Errorf("TrustPlan from the root said %q; want nothing of other/", changes)
+	}
+	d.Dir = "/r/sub"
+	d.Files.(*fake.Files).Fail["list /r/sub"] = errors.New("broken")
+	d.Files.(*fake.Files).Fail["stat /r/sub"] = errors.New("broken")
+	if err := Allowed(ctx, d, open(t, d)); err == nil {
+		t.Error("Allowed with a folder between the root and where kit runs unreadable gave no error")
+	}
+}
+
+func TestNoNameOfAFilePassesForAnotherFilesLine(t *testing.T) {
+	a := Covered{Files: map[string]string{"mise.toml": "sha256:1", "mise.lock": "sha256:2"}}
+	b := Covered{Files: map[string]string{"mise.lock sha256:2\nmise.toml": "sha256:1"}}
+	if a.digest() == b.digest() {
+		t.Error("two sets of files with names that run together have one digest")
+	}
+}
+
 func TestTrustCoversKitYmlsToolsAndNotTheRestOfIt(t *testing.T) {
 	d := pinned(t)
 	d.Once = false

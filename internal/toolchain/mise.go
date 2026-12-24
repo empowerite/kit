@@ -25,11 +25,13 @@ type Manager struct {
 // Where mise's files stand, and their names there: at the root and in .config/, mise.toml and its forms, such as
 // .mise.toml, mise.local.toml, and mise.ci.toml for MISE_ENV=ci, with the lock beside each; in mise/, .mise/, and
 // .config/mise/, config.toml and mise.toml and their forms; in their conf.d/, each .toml, and a folder's mise.toml.
+// Names are matched in any case, since a file system that ignores case gives MISE.toml to mise as mise.toml; and a
+// MISE_ENV is a plain word, so no name of mise's holds a space or a line's end.
 var (
-	miseNamed  = regexp.MustCompile(`^\.?mise(\.[^.]+)*\.(toml|lock)$`)
-	miseInDir  = regexp.MustCompile(`^(config|mise)(\.[^.]+)*\.(toml|lock)$`)
-	miseConfD  = regexp.MustCompile(`\.toml$`)
-	miseFolder = regexp.MustCompile(`^mise(\.[^.]+)*\.toml$`)
+	miseNamed  = regexp.MustCompile(`(?i)^\.?mise(\.[a-z0-9_-]+)*\.(toml|lock)$`)
+	miseInDir  = regexp.MustCompile(`(?i)^(config|mise)(\.[a-z0-9_-]+)*\.(toml|lock)$`)
+	miseConfD  = regexp.MustCompile(`(?i)^[^\s/]+\.toml$`)
+	miseFolder = regexp.MustCompile(`(?i)^mise(\.[a-z0-9_-]+)*\.toml$`)
 	miseDirs   = []struct {
 		dir   string
 		names *regexp.Regexp
@@ -91,12 +93,25 @@ func miseFilesIn(files ports.Files, root string) ([]string, error) {
 // miseConfigs gives mise's files of configuration among its files: those that are not a lock, nor .tool-versions.
 func miseConfigs(names []string) []string {
 	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		return !strings.HasSuffix(name, ".toml")
+		return !strings.HasSuffix(strings.ToLower(name), ".toml")
 	})
 }
 
+// words gives the words of a file of mise's name between its first and its last: "local" and its MISE_ENV, as
+// mise.ci.local.toml holds them.
+func words(name string) []string {
+	parts := strings.Split(strings.ToLower(strings.TrimPrefix(path.Base(name), ".")), ".")
+	return parts[1 : len(parts)-1]
+}
+
 // local says whether a file of mise's is local to a desk, as mise.local.toml is: the person's own, and not checked in.
-func local(name string) bool { return slices.Contains(strings.Split(path.Base(name), "."), "local") }
+func local(name string) bool { return slices.Contains(words(name), "local") }
+
+// envOf says whether a file of mise's is read for a MISE_ENV alone, as mise.ci.toml is. A file in a conf.d is read
+// whatever the MISE_ENV.
+func envOf(name string) bool {
+	return !strings.Contains(name, "conf.d/") && len(slices.DeleteFunc(words(name), func(w string) bool { return w == "local" })) > 0
+}
 
 // miseLockOf gives the lock mise keeps beside a file of configuration: in its folder, or for one in a conf.d, the
 // folder above it, named mise.lock, with the file's MISE_ENV and local in the name, as mise.ci.lock and
@@ -279,7 +294,8 @@ func byVersion(name string) (string, string) {
 }
 
 // checkMise holds each of mise's files of configuration that is checked in to the lock beside it, and finds where
-// none sets mise's locked mode. A desk's local files are the person's own, so they are not held.
+// none sets mise's locked mode for every MISE_ENV: a file read for one MISE_ENV alone sets it for that one alone. A
+// desk's local files are the person's own, so they are not held.
 func checkMise(ctx context.Context, d Desk, r Repo) ([]Finding, error) {
 	names, err := miseFilesIn(d.Files, r.Root)
 	if err != nil {
@@ -307,7 +323,7 @@ func checkMise(ctx context.Context, d Desk, r Repo) ([]Finding, error) {
 		if err != nil {
 			return nil, err
 		}
-		strict = strict || strictMode(text)
+		strict = strict || (!envOf(config) && strictMode(text))
 		for _, f := range more {
 			if !slices.Contains(found, f) {
 				found = append(found, f)

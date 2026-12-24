@@ -44,6 +44,10 @@ func both(a, b map[string]cli.Handler) map[string]cli.Handler {
 // desk gives the machine kit runs on, with the real systems wired in.
 func desk() (toolchain.Desk, error) {
 	dir, err := os.Getwd()
+	if err == nil {
+		// With no link in it, as git gives a clone's root, so that kit can tell which folders lie between the two.
+		dir, err = filepath.EvalSymlinks(dir)
+	}
 	token := os.Getenv("GH_TOKEN")
 	if token == "" {
 		token = os.Getenv("GITHUB_TOKEN")

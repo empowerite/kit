@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -20,10 +21,27 @@ import (
 var kits = []string{"kit.yml", "kit.lock", ".envrc"}
 
 // covers gives the files a clone's trust covers, by their paths from the root, those of them that exist: kit's, and
-// every file of mise's, which names the tools mise runs for kit exec, by any MISE_ENV.
+// every file of mise's, which names the tools mise runs for kit exec, by any MISE_ENV: at the root, and in each
+// folder between it and where kit runs, since mise reads those too.
 func covers(d Desk, r Repo) ([]string, error) {
-	mise, err := miseFilesIn(d.Files, r.Root)
-	return append(slices.Clone(kits), mise...), err
+	names := slices.Clone(kits)
+	dirs := []string{""}
+	if below, ok := strings.CutPrefix(d.Dir, r.Root+"/"); ok {
+		parts := strings.Split(below, "/")
+		for i := range parts {
+			dirs = append(dirs, strings.Join(parts[:i+1], "/"))
+		}
+	}
+	for _, dir := range dirs {
+		mise, err := miseFilesIn(d.Files, path.Join(r.Root, dir))
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range mise {
+			names = append(names, path.Join(dir, name))
+		}
+	}
+	return names, nil
 }
 
 // Covered is what a trust covers: each file by its path and its sha256, and the tools kit.lock pins, so that kit can
@@ -71,13 +89,12 @@ func cover(d Desk, r Repo) (Covered, error) {
 	return c, nil
 }
 
-// digest gives the digest of what a trust covers: of the files alone, since the tools are read from them.
+// digest gives the digest of what a trust covers: of the files alone, since the tools are read from them, each name
+// quoted as JSON quotes it, so that no name of a file can pass for another file's line.
 func (c Covered) digest() string {
-	sum := sha256.New()
-	for _, name := range slices.Sorted(maps.Keys(c.Files)) {
-		fmt.Fprintf(sum, "%s %s\n", name, c.Files[name])
-	}
-	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
+	text, _ := json.Marshal(c.Files)
+	sum := sha256.Sum256(text)
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // store is what kit keeps of the person's trust, in its state: for each clone, by its common directory, which every
