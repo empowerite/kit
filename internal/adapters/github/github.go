@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -116,6 +117,11 @@ func (r Releases) release(ctx context.Context, repo, path, missing string) (rele
 	return got, api(ctx, r.client, r.token, repo, "/releases/"+path, missing, &got)
 }
 
+// absent is the error of api's where GitHub does not have what was asked for: repo has the missing words.
+type absent struct{ repo, missing string }
+
+func (a absent) Error() string { return "github: " + a.repo + " has " + a.missing }
+
 // api asks GitHub's API for what path holds of repo, with token where there is one, and reads its answer into into.
 // A repository or a thing that GitHub does not have is the missing words.
 func api(ctx context.Context, c *http.Client, token, repo, path, missing string, into any) error {
@@ -128,7 +134,7 @@ func api(ctx context.Context, c *http.Client, token, repo, path, missing string,
 	case err != nil:
 		return fmt.Errorf("github: %w", err)
 	case status == http.StatusNotFound:
-		return fmt.Errorf("github: %s has %s", repo, missing)
+		return absent{repo, missing}
 	case status != http.StatusOK:
 		var said struct{ Message string }
 		json.Unmarshal(body, &said)
@@ -176,6 +182,21 @@ func (c Changes) Of(ctx context.Context, repo, branch string) ([]ports.Change, e
 		changes = append(changes, ports.Change{Number: pr.Number, State: state, Head: pr.Head.SHA, URL: pr.URL})
 	}
 	return changes, nil
+}
+
+// Holds asks GitHub to compare commit with head: head holds commit where it is commit, or is ahead of it. GitHub has
+// no comparison where it does not have commit, or where the two share no history, and then head does not hold it. A
+// comparison gives one commit to a page, since kit reads only its status.
+func (c Changes) Holds(ctx context.Context, repo, head, commit string) (bool, error) {
+	var got struct {
+		Status string `json:"status"`
+	}
+	path := "/compare/" + url.PathEscape(commit) + "..." + url.PathEscape(head) + "?per_page=1"
+	err := api(ctx, c.client, c.token, repo, path, "no comparison of "+commit+" with "+head, &got)
+	if errors.As(err, &absent{}) {
+		return false, nil
+	}
+	return got.Status == "identical" || got.Status == "ahead", err
 }
 
 func (r Releases) Assets(ctx context.Context, repo, tag string) (map[string]ports.Asset, error) {

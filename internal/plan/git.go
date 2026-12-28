@@ -10,7 +10,8 @@ import (
 )
 
 // The operations on a clone's git, each of which cannot lose work: none removes a working tree that git sees a
-// change in, nor deletes a branch whose commit no remote holds, and each refuses where its facts no longer let it.
+// change in, nor deletes a branch whose commit the forge does not hold, and each refuses where its facts no longer
+// let it.
 // A plan names no tree that holds a file git ignores, but those kit placed.
 
 // Fetch fetches from the remote, and prunes the remote-tracking branches whose branch it no longer has.
@@ -125,18 +126,16 @@ func (o pruneWorktrees) Facts(ctx context.Context) (string, error) {
 
 func (o pruneWorktrees) Apply(ctx context.Context) error { return o.git.PruneWorktrees(ctx, o.root) }
 
-// DeleteBranch deletes a branch that still points to tip, where tip is one of heads, the commits the forge holds of
-// the branch's changes, or a remote-tracking branch holds it, once a fetch has said what the remote holds. why says,
-// in the plan, why it goes.
-func DeleteBranch(git ports.Git, root, branch, tip string, heads []string, why string) Operation {
-	return deleteBranch{git, root, branch, tip, heads, why}
+// DeleteBranch deletes a branch that still points to tip, which the forge holds in one of the branch's changes, as
+// the plan found: the forge keeps a change's commits for good, so no step of the plan can change that. why says, in
+// the plan, why it goes.
+func DeleteBranch(git ports.Git, root, branch, tip, why string) Operation {
+	return deleteBranch{git, root, branch, tip, why}
 }
 
 type deleteBranch struct {
-	git               ports.Git
-	root, branch, tip string
-	heads             []string
-	why               string
+	git                    ports.Git
+	root, branch, tip, why string
 }
 
 func (o deleteBranch) Step() Step {
@@ -156,19 +155,8 @@ func (o deleteBranch) Facts(ctx context.Context) (string, error) {
 	return "absent", err
 }
 
-// Apply asks again whether a remote holds the branch's commit, since the fetch before it may have pruned the
-// remote-tracking branch that held it.
+// Apply deletes the branch only while it points to tip, which git checks at the moment it deletes it.
 func (o deleteBranch) Apply(ctx context.Context) error {
-	held := slices.Contains(o.heads, o.tip)
-	if !held {
-		var err error
-		if held, err = o.git.Held(ctx, o.root, o.tip); err != nil {
-			return err
-		}
-	}
-	if !held {
-		return fmt.Errorf("kit keeps the branch %s: no remote holds its commit %s", o.branch, short(o.tip))
-	}
 	return o.git.DeleteBranch(ctx, o.root, o.branch, o.tip)
 }
 

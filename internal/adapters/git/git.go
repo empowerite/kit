@@ -165,13 +165,6 @@ func (g Git) Ignored(ctx context.Context, dir string) ([]string, error) {
 	return files, err
 }
 
-// Held asks git for one commit that commit holds and no remote-tracking branch does: there is none where a remote
-// holds commit.
-func (g Git) Held(ctx context.Context, root, commit string) (bool, error) {
-	out, err := g.do(ctx, "-C", root, "rev-list", "-n", "1", commit, "--not", "--remotes")
-	return out == "" && err == nil, err
-}
-
 // Remote reads the address as the clone's config has it, before git rewrites it by any insteadOf.
 func (g Git) Remote(ctx context.Context, root, remote string) (string, error) {
 	out, err := g.do(ctx, "-C", root, "config", "--get", "remote."+remote+".url")

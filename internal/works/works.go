@@ -29,7 +29,8 @@ type Desk struct {
 // Kept is a work kit tidy keeps, and why, in a word or two: it is in the person's own checkout ("your checkout"),
 // or is where kit runs ("here"); its change is still open ("open"), or it has none ("no change"); git worktree lock
 // keeps it ("locked"); git sees a change in its tree ("dirty"); its tree holds a file git ignores, which kit did not
-// place, as an .env ("ignored"); or no remote holds its branch's commit ("unpushed").
+// place, as an .env ("ignored"); or none of its changes holds its branch's commit, which is one not pushed, or pushed
+// after the change was done with ("ahead").
 type Kept struct {
 	Branch string `json:"branch"`
 	Path   string `json:"path,omitempty"`
@@ -61,6 +62,9 @@ func redacted(address string) string {
 // Tidy plans the sweep of the clone's works whose change merged or closed at the forge: it fetches, takes away git's
 // record of each tree whose folder is gone, removes each work's tree and its branch, and brings the default branch
 // up to date. It gives the works it keeps, and why. Each step cannot lose work, so the plan alone approves it.
+//
+// A branch goes only where the forge holds its commit in one of its changes, which the forge keeps for good. What
+// the clone's remote-tracking branches hold does not count: the plan's own fetch prunes them.
 func Tidy(ctx context.Context, d Desk) (plan.Plan, []Kept, error) {
 	p := plan.Plan{Act: "tidy"}
 	here, _, _, err := d.Git.Root(ctx, d.Dir)
@@ -113,7 +117,7 @@ func Tidy(ctx context.Context, d Desk) (plan.Plan, []Kept, error) {
 		if at >= 0 {
 			tree, path = &trees[at], shown(trees[at].Path)
 		}
-		why, change, heads, err := judge(ctx, d, repo, b, tree, here)
+		why, change, err := judge(ctx, d, repo, b, tree, here)
 		if err != nil {
 			return p, nil, err
 		}
@@ -125,7 +129,7 @@ func Tidy(ctx context.Context, d Desk) (plan.Plan, []Kept, error) {
 		if tree != nil && !tree.Gone {
 			p.Operations = append(p.Operations, plan.RemoveWorktree(d.Git, d.Files, home, *tree, path, said))
 		}
-		p.Operations = append(p.Operations, plan.DeleteBranch(d.Git, home, b.Name, b.Tip, heads, said))
+		p.Operations = append(p.Operations, plan.DeleteBranch(d.Git, home, b.Name, b.Tip, said))
 	}
 	if slices.ContainsFunc(branches, func(b ports.Branch) bool { return b.Name == main }) {
 		dir, out := home, false
@@ -138,46 +142,52 @@ func Tidy(ctx context.Context, d Desk) (plan.Plan, []Kept, error) {
 }
 
 // judge says why kit keeps a branch, and the tree that has it out, or "" where it sweeps them: then it gives the
-// change that merged or closed, and the commits the forge holds of each of the branch's changes. here is the root
-// of the working tree kit runs in.
+// change that merged or closed. here is the root of the working tree kit runs in.
 func judge(ctx context.Context, d Desk, repo string, b ports.Branch, tree *ports.Worktree, here string) (
-	string, ports.Change, []string, error) {
+	string, ports.Change, error) {
 	switch {
 	case tree != nil && tree.Main:
-		return "your checkout", ports.Change{}, nil, nil
+		return "your checkout", ports.Change{}, nil
 	case tree != nil && tree.Path == here:
-		return "here", ports.Change{}, nil, nil
+		return "here", ports.Change{}, nil
 	}
 	changes, err := d.Changes.Of(ctx, repo, b.Name)
 	switch {
 	case err != nil:
-		return "", ports.Change{}, nil, err
+		return "", ports.Change{}, err
 	case len(changes) == 0:
-		return "no change", ports.Change{}, nil, nil
+		return "no change", ports.Change{}, nil
 	case slices.ContainsFunc(changes, func(c ports.Change) bool { return c.State == "open" }):
-		return "open", ports.Change{}, nil, nil
+		return "open", ports.Change{}, nil
 	case tree != nil && tree.Locked:
-		return "locked", ports.Change{}, nil, nil
+		return "locked", ports.Change{}, nil
 	}
 	if tree != nil && !tree.Gone {
 		dirty, err := d.Git.Dirty(ctx, tree.Path)
 		if err != nil || dirty {
-			return "dirty", ports.Change{}, nil, err
+			return "dirty", ports.Change{}, err
 		}
 		unplaced, err := plan.Unplaced(ctx, d.Files, d.Git, tree.Path)
 		if err != nil || len(unplaced) > 0 {
-			return "ignored", ports.Change{}, nil, err
+			return "ignored", ports.Change{}, err
 		}
 	}
-	var heads []string
+	held, err := holds(ctx, d.Changes, repo, changes, b.Tip)
+	if err != nil || !held {
+		return "ahead", ports.Change{}, err
+	}
+	return "", changes[0], nil
+}
+
+// holds says whether the forge holds tip in one of changes: as its head, or as a commit its head comes from.
+func holds(ctx context.Context, forge ports.Changes, repo string, changes []ports.Change, tip string) (bool, error) {
+	if slices.ContainsFunc(changes, func(c ports.Change) bool { return c.Head == tip }) {
+		return true, nil
+	}
 	for _, c := range changes {
-		heads = append(heads, c.Head)
-	}
-	if !slices.Contains(heads, b.Tip) {
-		held, err := d.Git.Held(ctx, here, b.Tip)
-		if err != nil || !held {
-			return "unpushed", ports.Change{}, nil, err
+		if held, err := forge.Holds(ctx, repo, c.Head, tip); held || err != nil {
+			return held, err
 		}
 	}
-	return "", changes[0], heads, nil
+	return false, nil
 }

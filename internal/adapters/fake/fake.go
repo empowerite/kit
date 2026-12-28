@@ -293,9 +293,9 @@ func (c *Clock) Now() time.Time { return c.T }
 // Roots gives the common directory of each other working tree's root it knows.
 //
 // It knows the clone's working trees and branches too, which its acts change as git's do: Trees, and Heads, each
-// branch's commit. Dirt holds the working trees git sees a change in, Kept the commits a remote-tracking branch
-// holds, Remotes each remote's address, Tracking each remote-tracking branch's commit, as "origin/main", and Defaults
-// each remote's default branch, and Ignores the files git ignores in each working tree. Fetched, where it is set, changes them as a fetch does. Did holds each act done, as
+// branch's commit. Dirt holds the working trees git sees a change in, Remotes each remote's address, Tracking each
+// remote-tracking branch's commit, as "origin/main", Defaults each remote's default branch, and Ignores the files git
+// ignores in each working tree. Fetched, where it is set, changes them as a fetch does. Did holds each act done, as
 // "fetch origin"; Fails, keyed so, makes that act fail, and makes a read fail, as "branches", once Before, keyed so
 // too, has let it be done as many times as it says.
 type Git struct {
@@ -308,7 +308,6 @@ type Git struct {
 	Trees    []ports.Worktree
 	Heads    map[string]string
 	Dirt     map[string]bool
-	Kept     map[string]bool
 	Remotes  map[string]string
 	Tracking map[string]string
 	Defaults map[string]string
@@ -324,7 +323,7 @@ type Git struct {
 func NewClone(root, address string) *Git {
 	return &Git{RootDir: root, CommonDir: root + "/.git",
 		Trees: []ports.Worktree{{Path: root, Head: "m", Branch: "main", Main: true}}, Heads: map[string]string{"main": "m"},
-		Dirt: map[string]bool{}, Kept: map[string]bool{}, Remotes: map[string]string{"origin": address},
+		Dirt: map[string]bool{}, Remotes: map[string]string{"origin": address},
 		Tracking: map[string]string{"origin/main": "m"}, Defaults: map[string]string{"origin": "main"},
 		Fails: map[string]error{}, Before: map[string]int{}}
 }
@@ -375,10 +374,6 @@ func (g *Git) Dirty(_ context.Context, dir string) (bool, error) {
 
 func (g *Git) Ignored(_ context.Context, dir string) ([]string, error) {
 	return slices.Clone(g.Ignores[dir]), g.read("ignored " + dir)
-}
-
-func (g *Git) Held(_ context.Context, _, commit string) (bool, error) {
-	return g.Kept[commit], g.read("held " + commit)
 }
 
 func (g *Git) Remote(_ context.Context, _, remote string) (string, error) {
@@ -467,11 +462,14 @@ func (g *Git) FastForward(_ context.Context, dir, branch, onto string) error {
 }
 
 // Changes is a forge's changes, by repository and branch, as "owner/name branch". Err is what Of gives, and Asked
-// keeps what each call asked for.
+// keeps what each call asked for. Comes gives, for each head of a change's, the commits it comes from, and Holding is
+// the error Holds gives.
 type Changes struct {
-	Held  map[string][]ports.Change
-	Err   error
-	Asked []string
+	Held    map[string][]ports.Change
+	Err     error
+	Asked   []string
+	Comes   map[string][]string
+	Holding error
 }
 
 // Put gives the forge a change of repo's whose branch is branch, and whose branch's last commit is head.
@@ -487,6 +485,11 @@ func (c *Changes) Put(repo, branch string, number int, state, head string) *Chan
 func (c *Changes) Of(_ context.Context, repo, branch string) ([]ports.Change, error) {
 	c.Asked = append(c.Asked, repo+" "+branch)
 	return slices.Clone(c.Held[repo+" "+branch]), c.Err
+}
+
+func (c *Changes) Holds(_ context.Context, repo, head, commit string) (bool, error) {
+	c.Asked = append(c.Asked, repo+" "+head+" holds "+commit)
+	return head == commit || slices.Contains(c.Comes[head], commit), c.Holding
 }
 
 func (g *Git) Root(context.Context, string) (string, string, string, error) {

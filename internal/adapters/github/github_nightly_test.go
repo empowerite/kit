@@ -31,4 +31,16 @@ func TestKitsOwnChangesForReal(t *testing.T) {
 		!strings.HasPrefix(got[0].Head, "3e72e6f") {
 		t.Errorf("Of = %+v, %v; want #70, merged, at 3e72e6f", got, err)
 	}
+	// The branch of #47 stood two commits behind the last head of #57, its change, which comes from it.
+	changes := NewChanges(os.Getenv("GH_TOKEN"), nil)
+	head, behind := "14bfd668ae6b930c19378168306bd2ee58861b9c", "72bf6a7541fb9488ad66aa8315f748d9e0e7e063"
+	if held, err := changes.Holds(ctx, "empowerite/kit", head, behind); !held || err != nil {
+		t.Errorf("Holds of a commit #57's head comes from = %v, %v; want true", held, err)
+	}
+	if held, err := changes.Holds(ctx, "empowerite/kit", behind, head); held || err != nil {
+		t.Errorf("Holds of a commit that comes after the head = %v, %v; want false", held, err)
+	}
+	if held, err := changes.Holds(ctx, "empowerite/kit", head, strings.Repeat("0", 40)); held || err != nil {
+		t.Errorf("Holds of a commit GitHub does not have = %v, %v; want false", held, err)
+	}
 }

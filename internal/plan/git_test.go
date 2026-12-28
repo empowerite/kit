@@ -11,13 +11,13 @@ import (
 	"github.com/empowerite/kit/internal/ports"
 )
 
-// clone gives a fake git with a checkout of main at /r, a tree at /r/w with the branch w out, at b, which the remote
-// holds, and a record of a tree at /gone, whose folder is gone.
+// clone gives a fake git with a checkout of main at /r, a tree at /r/w with the branch w out, at b, and a record of a
+// tree at /gone, whose folder is gone.
 func clone() *fake.Git {
 	return &fake.Git{RootDir: "/r",
 		Trees: []ports.Worktree{{Path: "/r", Head: "a", Branch: "main", Main: true}, {Path: "/r/w", Head: "b", Branch: "w"},
 			{Path: "/gone", Head: "g", Branch: "g", Gone: true}},
-		Heads: map[string]string{"main": "a", "w": "b", "g": "g"}, Dirt: map[string]bool{}, Kept: map[string]bool{"b": true},
+		Heads: map[string]string{"main": "a", "w": "b", "g": "g"}, Dirt: map[string]bool{},
 		Tracking: map[string]string{"origin/main": "c"}, Fails: map[string]error{}}
 }
 
@@ -27,8 +27,8 @@ func sweep(g *fake.Git) Plan {
 		Fetch(g, "/r", "origin"),
 		PruneWorktrees(g, "/r"),
 		RemoveWorktree(g, fake.NewFiles(), "/r", tree, "w", "whose change #1 merged"),
-		DeleteBranch(g, "/r", "w", "b", nil, "whose change #1 merged"),
-		DeleteBranch(g, "/r", "g", "g", []string{"g"}, "whose change #2 closed"),
+		DeleteBranch(g, "/r", "w", "b", "whose change #1 merged"),
+		DeleteBranch(g, "/r", "g", "g", "whose change #2 closed"),
 		FastForward(g, "/r", "main", "origin/main", true),
 	}}
 }
@@ -113,20 +113,22 @@ func TestTheFactsOfASweepAreWhatItActsOn(t *testing.T) {
 	}
 }
 
-func TestABranchIsDeletedOnlyWhileARemoteHoldsItsCommit(t *testing.T) {
+func TestABranchIsDeletedWhateverTheFetchBeforeItPrunes(t *testing.T) {
 	g := clone()
-	// The fetch prunes the remote-tracking branch that held w's commit, and no change of w holds it.
-	g.Fetched = func(g *fake.Git) { delete(g.Kept, "b") }
+	// The forge holds w's commit in its change, as the plan found, so the fetch that prunes origin/w changes nothing
+	// the deletion leans on.
+	g.Tracking["origin/w"] = "b"
+	g.Fetched = func(g *fake.Git) { delete(g.Tracking, "origin/w") }
 	g.Trees = g.Trees[:1]
-	p := Plan{Act: "tidy", Operations: []Operation{Fetch(g, "/r", "origin"), DeleteBranch(g, "/r", "w", "b", []string{"x"}, "")}}
+	p := Plan{Act: "tidy", Operations: []Operation{Fetch(g, "/r", "origin"), DeleteBranch(g, "/r", "w", "b", "")}}
 	a, _ := Accept(ctx, p)
-	r := Apply(ctx, p, a)
-	if r.Err == nil || !strings.Contains(r.Err.Error(), "kit keeps the branch w: no remote holds its commit b") || g.Heads["w"] != "b" {
-		t.Errorf("Apply gave %v, leaving w at %q; want w kept", r.Err, g.Heads["w"])
+	if r := Apply(ctx, p, a); r.Err != nil || g.Heads["w"] != "" {
+		t.Errorf("Apply gave %v, leaving w at %q; want w deleted", r.Err, g.Heads["w"])
 	}
-	g.Fails["held b"] = errors.New("broken")
-	if err := DeleteBranch(g, "/r", "w", "b", nil, "").Apply(ctx); err == nil || err.Error() != "broken" {
-		t.Errorf("a deletion where git cannot say what the remote holds gave %v", err)
+	// git deletes the branch only while it points where the plan found it.
+	g.Heads["w"] = "b2"
+	if err := DeleteBranch(g, "/r", "w", "b", "").Apply(ctx); err == nil || !strings.Contains(err.Error(), "points to b2 now") {
+		t.Errorf("a deletion of a branch that moved gave %v", err)
 	}
 }
 
@@ -143,7 +145,7 @@ func TestACommandQuotesAPathAShellWouldTakeApart(t *testing.T) {
 	}
 	// git allows a branch's name that a shell would run.
 	odd := "x;$(touch y)"
-	if s := DeleteBranch(clone(), "/r", odd, "b", nil, "").Step(); s.Command != "git branch --delete --force 'x;$(touch y)'" ||
+	if s := DeleteBranch(clone(), "/r", odd, "b", "").Step(); s.Command != "git branch --delete --force 'x;$(touch y)'" ||
 		s.Undo != "git branch 'x;$(touch y)' b" {
 		t.Errorf("the step of a branch whose name a shell would run is %+v", s)
 	}
