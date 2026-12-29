@@ -42,6 +42,17 @@ func dirOf(file string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(file, ".tar.gz"), ".zip")
 }
 
+// formatOf gives how a file is packed, by its name: a tar in gzip or xz, a zip, one file gzipped, or else the
+// program itself.
+func formatOf(file string) string {
+	for _, format := range []string{"tar.gz", "tgz", "tar.xz", "zip", "gz"} {
+		if strings.HasSuffix(file, "."+format) {
+			return format
+		}
+	}
+	return "raw"
+}
+
 // released gives the address GitHub gives a file of a repository's release with that tag.
 func released(repo, tag, file string) string {
 	return "https://github.com/" + repo + "/releases/download/" + tag + "/" + file
@@ -54,11 +65,7 @@ func (t Template) At(version string) Entry {
 	for p, name := range t.Files {
 		file := expand(name, version, "")
 		program := expand(t.Program, version, file)
-		format := "tar.gz"
-		if strings.HasSuffix(file, ".zip") {
-			format = "zip"
-		}
-		f := File{URL: released(t.GitHub, tag, file), Format: format, Release: &Asset{t.GitHub, tag, file},
+		f := File{URL: released(t.GitHub, tag, file), Format: formatOf(file), Release: &Asset{t.GitHub, tag, file},
 			Programs: map[string]string{path.Base(program): program}}
 		if t.Checksums != "" {
 			f.Checksums = released(t.GitHub, tag, expand(t.Checksums, version, file))

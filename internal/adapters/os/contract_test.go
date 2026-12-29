@@ -83,6 +83,31 @@ func contract(t *testing.T, f ports.Files, root string) {
 	if err := f.Rename(root+"/e", root+"/f"); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("Rename onto a directory that holds something gave %v; want fs.ErrExist", err)
 	}
+	// A directory made read-only takes nothing new, and gives nothing up, until it is made writable again; a file
+	// in it that is writable still takes a write.
+	must(t, f.Write(root+"/ro/file", nil, 0o644))
+	must(t, f.Chmod(root+"/ro", 0o555))
+	if info, err := f.Stat(root + "/ro"); err != nil || info.Mode() != fs.ModeDir|0o555 {
+		t.Errorf("Stat of a directory made read-only = %v, %v", info, err)
+	}
+	for what, err := range map[string]error{
+		"Write of a new file": f.Write(root+"/ro/new", nil, 0o644),
+		"Write below it":      f.Write(root+"/ro/sub/new", nil, 0o644),
+		"Link":                f.Link("file", root+"/ro/link"),
+		"Remove":              f.Remove(root + "/ro/file"),
+		"Rename out of it":    f.Rename(root+"/ro/file", root+"/moved"),
+		"Rename into it":      f.Rename(root+"/f/other", root+"/ro/other"),
+	} {
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s in a read-only directory gave %v; want fs.ErrPermission", what, err)
+		}
+	}
+	must(t, f.Write(root+"/ro/file", []byte("x"), 0o644))
+	must(t, f.Chmod(root+"/ro", 0o755))
+	must(t, f.Remove(root+"/ro/file"))
+	if err := f.Chmod(root+"/none", 0o755); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Chmod of nothing gave %v; want fs.ErrNotExist", err)
+	}
 }
 
 func TestTheMachinesFilesKeepTheContract(t *testing.T) { contract(t, Files{}, t.TempDir()) }

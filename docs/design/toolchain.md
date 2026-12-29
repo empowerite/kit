@@ -170,6 +170,11 @@ lychee's entry also names the `.sha256` file that lychee publishes beside each a
 
 ### Fetching, and the cache
 
+> Since #65, kit keeps a tool's whole tree, unpacked from `raw`, `gz`, `tgz`, `tar.gz`, `tar.xz`, or `zip`, in a folder
+> named for the tree's digest, read-only, and `kit.lock` holds that digest for each platform. A fetch makes a tree
+> changed by hand again; the gate's judge checks the whole tree; and `kit tools where` prints its folder. #65's body
+> holds that design.
+
 - **The cache is the person's, one for the machine.** kit keeps each tool there in a folder named for the digest of
   the file it came from, with the program extracted and read-only. Every repository and worktree that pins the same
   file shares one copy. A deleted cache only means kit fetches again.

@@ -36,10 +36,11 @@ func (Files) Link(target, path string) error {
 	return goos.Symlink(target, path)
 }
 
-func (Files) ReadLink(path string) (string, error)  { return goos.Readlink(path) }
-func (Files) Remove(path string) error              { return goos.Remove(path) }
-func (Files) Stat(path string) (fs.FileInfo, error) { return goos.Lstat(path) }
-func (Files) Rename(from, to string) error          { return goos.Rename(from, to) }
+func (Files) ReadLink(path string) (string, error)      { return goos.Readlink(path) }
+func (Files) Remove(path string) error                  { return goos.Remove(path) }
+func (Files) Stat(path string) (fs.FileInfo, error)     { return goos.Lstat(path) }
+func (Files) Rename(from, to string) error              { return goos.Rename(from, to) }
+func (Files) Chmod(path string, perm fs.FileMode) error { return goos.Chmod(path, perm) }
 
 func (Files) Stamp(path string) (ports.Stamp, error) {
 	info, err := goos.Stat(path)

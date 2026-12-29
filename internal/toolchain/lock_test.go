@@ -157,8 +157,13 @@ func TestCheckLockFindsAMissingPlatformOrDigest(t *testing.T) {
 	l := lock.Pins["kit:shellcheck"]
 	delete(l.Files, "darwin/amd64")
 	l.Files["linux/arm64"].Programs["shellcheck"] = LockedProgram{Path: "shellcheck-v0.11.0/shellcheck"}
+	f := l.Files["linux/amd64"]
+	f.Tree = ""
+	l.Files["linux/amd64"] = f
 	finds(t, checkPins(t, open, lock, "kit:shellcheck@0.11.0"),
-		"kit.lock holds no file of kit:shellcheck for darwin/amd64", "kit.lock holds no digest of kit:shellcheck's program shellcheck for linux/arm64")
+		"kit.lock holds no file of kit:shellcheck for darwin/amd64",
+		"kit.lock holds no digest of kit:shellcheck's program shellcheck for linux/arm64",
+		"kit.lock holds no digest of kit:shellcheck's tree for linux/amd64")
 }
 
 func TestCheckLockHoldsEachFileToTheOneItsEntryNames(t *testing.T) {

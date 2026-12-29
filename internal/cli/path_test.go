@@ -65,14 +65,31 @@ func TestToolsFetchFetchesAndSaysWhatItDid(t *testing.T) {
 func TestToolsPathPrintsTheProgram(t *testing.T) {
 	d := pinnedDesk(t)
 	code, out, _ := runTools(t, d, "tools", "path", "shellcheck", "--trust=checkout")
-	if code != 0 || !strings.HasPrefix(out, "/cache/kit/tools/") || !strings.HasSuffix(out, "/shellcheck\n") {
+	if code != 0 || !strings.HasPrefix(out, "/cache/kit/trees/") || !strings.HasSuffix(out, "/shellcheck\n") {
 		t.Errorf("tools path = %d, %q", code, out)
 	}
-	if code, out, _ := runTools(t, d, "tools", "path", "shellcheck", "--json", "--trust=checkout"); code != 0 || !strings.Contains(out, `"path": "/cache/kit/tools/`) {
+	if code, out, _ := runTools(t, d, "tools", "path", "shellcheck", "--json", "--trust=checkout"); code != 0 || !strings.Contains(out, `"path": "/cache/kit/trees/`) {
 		t.Errorf("tools path --json = %d, %q", code, out)
 	}
 	if code, _, err := runTools(t, d, "tools", "path", "lychee", "--trust=checkout"); code != 1 || !strings.Contains(err, "holds no program lychee") {
 		t.Errorf("tools path lychee = %d, %q", code, err)
+	}
+}
+
+func TestToolsWherePrintsTheTreesFolder(t *testing.T) {
+	d := pinnedDesk(t)
+	code, out, _ := runTools(t, d, "tools", "where", "kit:shellcheck", "--trust=checkout")
+	if code != 0 || !strings.HasPrefix(out, "/cache/kit/trees/") || strings.Count(out, "/") != 4 {
+		t.Errorf("tools where = %d, %q", code, out)
+	}
+	if code, json, _ := runTools(t, d, "tools", "where", "shellcheck", "--json", "--trust=checkout"); code != 0 ||
+		!strings.Contains(json, `"schema": "kit/where"`) || !strings.Contains(json, `"tool": "shellcheck"`) ||
+		!strings.Contains(json, `"where": "`+strings.TrimSuffix(out, "\n")+`"`) {
+		t.Errorf("tools where --json = %d, %q", code, json)
+	}
+	if code, _, err := runTools(t, d, "tools", "where", "lychee", "--trust=checkout"); code != 1 ||
+		err != "kit: no pin puts lychee on the PATH: kit tools lists the pins\n" {
+		t.Errorf("tools where lychee = %d, %q", code, err)
 	}
 }
 

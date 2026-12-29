@@ -25,6 +25,8 @@ type Files interface {
 	List(dir string) ([]string, error)
 	// Rename moves a file or a directory to a new path.
 	Rename(from, to string) error
+	// Chmod sets the permission bits of a file or a directory.
+	Chmod(path string, perm fs.FileMode) error
 	// Stamp says what the system keeps of the file at path, following a link there, that any change to the file
 	// changes.
 	Stamp(path string) (Stamp, error)

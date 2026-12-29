@@ -127,6 +127,20 @@ commands:
     args:
       - name: program
 
+  - words: [tools, where]
+    summary: print the folder of a pinned tool's files
+    help: |
+      Prints the folder in kit's cache that holds a pinned tool's whole tree for this machine, by its pin without its
+      version, as kit:shellcheck, or by a program it puts on the PATH, once it is fetched and the tree's digest is the
+      one kit.lock names. A tree changed by hand is made again. The folder stays where it is for as long as kit.lock
+      does not change.
+    options:
+      - name: trust
+        value: checkout
+        help: trust this checkout for this run alone, and record nothing, as a script of the repository's does
+    args:
+      - name: tool
+
   - words: [exec]
     summary: run a command with the pinned tools first on the PATH
     help: |
