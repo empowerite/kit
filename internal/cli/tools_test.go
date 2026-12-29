@@ -310,3 +310,37 @@ func TestToolsUpgradeAndRemoveAndWhy(t *testing.T) {
 		t.Errorf("after tools remove, kit.yml is %q", yml)
 	}
 }
+
+func TestToolsUpgradeSaysWhyNothingMoves(t *testing.T) {
+	d := upgradable(t)
+	runTools(t, d, "tools", "upgrade")
+	code, out, _ := runTools(t, d, "tools", "upgrade")
+	if code != 0 || out != "kit: nothing to change: each pin is locked at the newest version it allows\n"+
+		"  kit:shellcheck@0.11 is at 0.11.1, the newest it allows; 0.12.0 is out: kit tools upgrade --bump kit:shellcheck moves the pin\n" {
+		t.Errorf("tools upgrade with nothing to move = %d, %q", code, out)
+	}
+	presence := d.Presence.(*fake.Presence)
+	asked := len(presence.Asked)
+	code, out, _ = runTools(t, d, "tools", "upgrade", "--json")
+	var said struct{ Schema string }
+	if json.Unmarshal([]byte(out), &said); code != 0 || said.Schema != "kit/plan" || len(presence.Asked) != asked {
+		t.Errorf("tools upgrade --json with nothing to move = %d, %q, and asked for presence %d times; want none",
+			code, out, len(presence.Asked)-asked)
+	}
+	if code, _, err := runTools(t, d, "tools", "upgrade", "lychee"); code != 1 || !strings.Contains(err, "no pin puts lychee") {
+		t.Errorf("tools upgrade of what no pin holds = %d, %q", code, err)
+	}
+	if code, out, _ := runTools(t, d, "tools", "upgrade", "--bump", "--plan"); code != 0 || !strings.Contains(out, "pins kit:shellcheck@0.12") {
+		t.Errorf("tools upgrade --bump --plan = %d, %q", code, out)
+	}
+}
+
+func TestToolsUpgradeSaysWhatTheSourceSaysOfAnExactPin(t *testing.T) {
+	// An exact pin locked already asks the source nothing to upgrade; to say why nothing moves, kit asks it.
+	d := toolsDesk(t, &fake.Presence{})
+	runTools(t, d, "tools", "add", "kit:shellcheck@0.11.0")
+	d.Releases = &fake.Releases{}
+	if code, _, err := runTools(t, d, "tools", "upgrade"); code != 1 || !strings.Contains(err, "has no release") {
+		t.Errorf("tools upgrade with the source away = %d, %q", code, err)
+	}
+}

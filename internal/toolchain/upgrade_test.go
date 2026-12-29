@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/empowerite/kit/internal/data"
+	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/sources"
 )
 
@@ -214,7 +216,7 @@ func TestASourceThatCannotListTakesAnExactVersionAlone(t *testing.T) {
 	if want := []Behind{{Pin: "kit:shellcheck@0.11.0", Locked: "0.11.0"}}; err != nil || !reflect.DeepEqual(behind, want) {
 		t.Errorf("Outdated of a source that cannot list = %+v, %v; want %+v, its versions unknown", behind, err, want)
 	}
-	if _, err := Upgrade(ctx, d, r, "", true, false); err == nil || !strings.Contains(err.Error(), sources.ErrCannotList.Error()) {
+	if _, err := Upgrade(ctx, d, r, "kit:shellcheck", true, false); err == nil || !strings.Contains(err.Error(), sources.ErrCannotList.Error()) {
 		t.Errorf("Upgrade --bump of a source that cannot list gave %v", err)
 	}
 }
@@ -226,6 +228,14 @@ func TestUnpinKeepsTheRestAndRefusesWhatIsNoListOfPins(t *testing.T) {
 	}
 	if got, err := Unpin(text, pinOf(t, "kit:other@1")); err != nil || got != text {
 		t.Errorf("Unpin of what is not pinned = %q, %v; want the text as it was", got, err)
+	}
+	// The last pin out, a comment on the line of tools: goes above it, where an empty list leaves it readable.
+	got, err := Unpin(kitSource+"tools: # the pins\n  - kit:lychee@1\n", pinOf(t, "kit:lychee@1"))
+	if err != nil || got != kitSource+"# the pins\ntools: []\n" {
+		t.Errorf("Unpin of the last pin = %q, %v", got, err)
+	}
+	if _, _, err := sources.ReadConfigs(data.Source{Name: "kit.yml", Text: []byte(got)}); err != nil {
+		t.Errorf("kit.yml with its last pin out does not read: %v", err)
 	}
 	if _, err := Unpin("[a]\n", pinOf(t, "kit:other@1")); err == nil {
 		t.Error("Unpin of a kit.yml that is no mapping gave no error")
@@ -250,7 +260,8 @@ func TestUpgradeAndOutdatedSayWhatTheyCannotDo(t *testing.T) {
 	// A pin that allows no release the source lists.
 	stale := r
 	stale.Pins = []sources.Pin{pinOf(t, "kit:shellcheck@0.9")}
-	if _, err := Upgrade(ctx, d, stale, "", false, false); err == nil || err.Error() != "kit:shellcheck@0.9 allows no release of shellcheck: its newest is 0.12.0" {
+	if _, err := Upgrade(ctx, d, stale, "", false, false); err == nil || err.Error() != "kit:shellcheck@0.9 allows no release of shellcheck: its newest is 0.12.0: "+
+		"pin a version it allows, or kit tools upgrade --bump kit:shellcheck moves the pin" {
 		t.Errorf("Upgrade of a pin that allows no release gave %v", err)
 	}
 	// A pin whose source holds nothing of it.
@@ -287,5 +298,101 @@ func TestUpgradeAndOutdatedSayWhatTheyCannotDo(t *testing.T) {
 	behind, err := Outdated(ctx, d, open(t, d), "")
 	if want := []Behind{{"kit:shellcheck@0.11.0", "0.11.0", "0.11.0", "0.12.0"}}; err != nil || !reflect.DeepEqual(behind, want) {
 		t.Errorf("Outdated of an exact pin = %+v, %v; want %+v", behind, err, want)
+	}
+}
+
+func TestALoosePinNeverKeepsAPreReleaseLocked(t *testing.T) {
+	// The check holds a loose pin to releases alone; the lock must too, or kit tools lock would keep what the check
+	// tells it to make again.
+	d := loose(t)
+	d.Files.Write("/r/kit.yml", []byte(kitSource+"tools:\n  - kit:shellcheck@0.13.0-rc.1\n"), 0o644)
+	p, err := Relock(ctx, d, open(t, d), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, d, p)
+	shellcheck(t, d.Releases.(*forge), "0.13.0", true)
+	d.Files.Write("/r/kit.yml", []byte(kitSource+"tools:\n  - kit:shellcheck@0.13\n"), 0o644)
+	p, err = Relock(ctx, d, open(t, d), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, d, p)
+	if version, _ := lockedAt(t, d); version != "0.13.0" {
+		t.Errorf("after Relock of kit:shellcheck@0.13, kit.lock holds %s; want 0.13.0, a release", version)
+	}
+}
+
+// empty is a source that lists no version of its tools, and says nothing of why.
+type empty struct{ sources.Source }
+
+func (empty) Versions(context.Context, string) ([]string, error) { return nil, nil }
+
+func TestASourceThatListsNoVersionIsRefusedAndSaysTheFix(t *testing.T) {
+	d := desk(t)
+	r := open(t, d)
+	r.Sources["kit"] = empty{r.Sources["kit"]}
+	if _, _, err := Add(ctx, d, r, "kit:shellcheck@0.11", false); err == nil ||
+		err.Error() != "kit:shellcheck@0.11 allows no release of shellcheck: the source kit lists none: pin a version it holds, as kit:shellcheck@1.2.3" {
+		t.Errorf("Add from a source that lists nothing gave %v", err)
+	}
+}
+
+func TestThePlanSaysTheVersionItLocksAndWhichPinAProgramIs(t *testing.T) {
+	d := loose(t)
+	p, err := Upgrade(ctx, d, open(t, d), "shellcheck", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := p.Doc(ctx)
+	if len(doc.Steps) != 1 || doc.Steps[0].Detail[0] != "kit:shellcheck@0.11 at 0.11.1, which was 0.11.0, for each platform:" {
+		t.Errorf("Upgrade's plan is %+v; want the version it locks, and the one it was", doc.Steps)
+	}
+	// Where kit.yml does not change, the line of a program's pin goes on the step there is.
+	r := open(t, d)
+	r.Pins[0].ID = "me/lint"
+	r.Lock.Pins["kit:me/lint"] = r.Lock.Pins["kit:shellcheck"]
+	_, said, _ := named(r, "shellcheck")
+	ops, _ := r.writes(d, r.KitYML, nil, said, Lock{Version: 2, Pins: map[string]Locked{}})
+	doc, _ = plan.Plan{Operations: ops}.Doc(ctx)
+	if len(doc.Steps) != 1 || len(doc.Steps[0].Detail) == 0 || doc.Steps[0].Detail[0] != "shellcheck is a program of kit:me/lint" {
+		t.Errorf("writes with kit.yml as it was gave %+v", doc.Steps)
+	}
+}
+
+func TestUpgradeBumpOfEveryPinPassesOverASourceThatCannotList(t *testing.T) {
+	d := desk(t)
+	p, _, err := Add(ctx, d, open(t, d), "kit:shellcheck@0.11.0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, d, p)
+	r := open(t, d)
+	r.Sources["kit"] = unlisted{r.Sources["kit"]}
+	if p, err := Upgrade(ctx, d, r, "", true, false); err != nil || len(p.Operations) != 0 {
+		t.Errorf("Upgrade --bump of every pin = %d steps, %v; want none, and no error", len(p.Operations), err)
+	}
+	behind, _ := Outdated(ctx, d, r, "")
+	if len(behind) != 1 || behind[0].Said() != "kit:shellcheck@0.11.0 stays at 0.11.0: its source cannot list its versions" ||
+		behind[0].Row() != [4]string{"kit:shellcheck@0.11.0", "0.11.0", "-", "its source cannot list its versions"} {
+		t.Errorf("Outdated of a source that cannot list = %+v", behind)
+	}
+}
+
+func TestBehindSaysWhereAPinStands(t *testing.T) {
+	for _, c := range []struct {
+		b    Behind
+		said string
+	}{
+		{Behind{"kit:a@1.2.3", "1.2.3", "1.2.3", "1.3.0"}, "kit:a@1.2.3 is at 1.2.3, the one version it allows; 1.3.0 is out: kit tools upgrade --bump kit:a moves the pin"},
+		{Behind{"kit:a@1.2", "1.2.0", "1.2.1", "1.3.0"}, "kit:a@1.2 is at 1.2.0; it allows 1.2.1, and 1.3.0 is out: kit tools upgrade kit:a moves the lock"},
+		{Behind{"kit:a@1.2", "1.2.1", "1.2.1", "1.3.0"}, "kit:a@1.2 is at 1.2.1, the newest it allows; 1.3.0 is out: kit tools upgrade --bump kit:a moves the pin"},
+	} {
+		if got := c.b.Said(); got != c.said {
+			t.Errorf("Said() = %q; want %q", got, c.said)
+		}
+		if got := c.b.Row(); got != [4]string{c.b.Pin, c.b.Locked, c.b.Allowed, c.b.Newest} {
+			t.Errorf("Row() = %q", got)
+		}
 	}
 }

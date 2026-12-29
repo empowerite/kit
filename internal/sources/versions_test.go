@@ -61,6 +61,15 @@ func TestNewestSkipsPreReleasesForALoosePin(t *testing.T) {
 	}
 }
 
+func TestNewestTakesABuildAndADateForReleases(t *testing.T) {
+	// A build's metadata (+…) and a date's dashes are no pre-release: only letters after a part's number are.
+	for _, version := range []string{"1.0.0+build.5", "2024-01-15", "1.8.0-1"} {
+		if got, ok := Newest(spec(t, "latest"), []string{version}); !ok || got != version {
+			t.Errorf("Newest(latest, %s) = %q, %v; want it, a release", version, got, ok)
+		}
+	}
+}
+
 func TestNewestTakesAPreReleaseAnExactPinNames(t *testing.T) {
 	if got, ok := Newest(spec(t, "1.8.0-rc.1"), []string{"1.7.12", "1.8.0-rc.1"}); got != "1.8.0-rc.1" || !ok {
 		t.Errorf("Newest(1.8.0-rc.1) = %q, %v; want the pre-release it names", got, ok)
@@ -77,8 +86,11 @@ func TestBumpedKeepsThePrecision(t *testing.T) {
 			t.Errorf("Bumped(%s, %s) = %s; want %s", text, newest, got.Text, want)
 		}
 	}
-	if got := Bumped(spec(t, "1.7.10"), "2.0"); got.Text != "2.0" {
-		t.Errorf("Bumped to a version of fewer parts gave %s; want the version whole", got.Text)
+	// An exact pin moves to the newest whole, however many parts it has.
+	for text, newest := range map[string]string{"1.7.10": "2.0", "3.8.2": "3.8.2.1", "2.0b1": "2.1"} {
+		if got := Bumped(spec(t, text), newest); got.Text != newest {
+			t.Errorf("Bumped(%s, %s) = %s; want the newest whole", text, newest, got.Text)
+		}
 	}
 }
 
@@ -86,7 +98,8 @@ func TestVersionsCompareByTheNumbersOfEachPart(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		sign int
-	}{{"1.0", "1.0-rc", 1}, {"1.0-rc", "1.0", -1}, {"1.0-rc", "1.0-beta", 1}, {"1.2", "1.10", -1}, {"1.0", "1.0", 0}} {
+	}{{"1.0", "1.0-rc", 1}, {"1.0-rc", "1.0", -1}, {"1.0-rc", "1.0-beta", 1}, {"1.2", "1.10", -1}, {"1.0", "1.0", 0},
+		{"2.0.0-rc10", "2.0.0-rc9", 1}, {"2.0b10", "2.0b9", 1}, {"2.0b9", "2.0b10", -1}, {"1.0-rc1", "1.0-rc", 1}} {
 		if got := compareVersions(c.a, c.b); (got > 0) != (c.sign > 0) || (got < 0) != (c.sign < 0) {
 			t.Errorf("compareVersions(%s, %s) = %d; want the sign of %d", c.a, c.b, got, c.sign)
 		}

@@ -94,7 +94,7 @@ func Remove(ctx context.Context, d Desk, r Repo, tool string) (plan.Plan, error)
 	}
 	lock := Lock{Version: lockVersion, Pins: maps.Clone(r.Lock.Pins)}
 	delete(lock.Pins, pin.Key())
-	ops, err := r.writes(d, yml, append(said, "unpins "+pin.String()), lock)
+	ops, err := r.writes(d, yml, []string{"unpins " + pin.String()}, said, lock)
 	return plan.Plan{Act: "tools remove " + pin.Key(), Operations: ops}, err
 }
 
@@ -109,6 +109,7 @@ func Upgrade(ctx context.Context, d Desk, r Repo, tool string, bump, unconfirmed
 	if err != nil {
 		return plan.Plan{}, err
 	}
+	var pinned []string
 	lock := Lock{Version: lockVersion, Pins: maps.Clone(r.Lock.Pins)}
 	yml := r.KitYML
 	for _, pin := range pins {
@@ -117,6 +118,10 @@ func Upgrade(ctx context.Context, d Desk, r Repo, tool string, bump, unconfirmed
 		version := pin.Version
 		if bump || !spec.Exact() {
 			versions, err := versionsOf(ctx, src, pin)
+			if errors.Is(err, sources.ErrCannotList) && tool == "" {
+				// An exact pin of a source that cannot list stays where it is; kit tools outdated says so.
+				continue
+			}
 			if err != nil {
 				return plan.Plan{}, err
 			}
@@ -124,7 +129,7 @@ func Upgrade(ctx context.Context, d Desk, r Repo, tool string, bump, unconfirmed
 				newest, _ := sources.Newest(sources.Spec{Text: "latest"}, versions)
 				if spec = sources.Bumped(spec, newest); spec.Text != pin.Version {
 					pin.Version = spec.Text
-					said = append(said, "pins "+pin.String())
+					pinned = append(pinned, "pins "+pin.String())
 					if yml, err = Repin(yml, pin); err != nil {
 						return plan.Plan{}, err
 					}
@@ -153,7 +158,7 @@ func Upgrade(ctx context.Context, d Desk, r Repo, tool string, bump, unconfirmed
 	if tool != "" {
 		act += " " + tool
 	}
-	ops, err := r.writes(d, yml, said, lock)
+	ops, err := r.writes(d, yml, pinned, said, lock)
 	return plan.Plan{Act: act, Operations: ops}, err
 }
 
@@ -164,6 +169,33 @@ type Behind struct {
 	Locked  string `json:"locked"`
 	Allowed string `json:"allowed"`
 	Newest  string `json:"newest"`
+}
+
+// Row gives a pin's standing as kit tools outdated's table has it: the pin, the version locked, the newest it allows,
+// and the newest release, or that its source cannot list its versions.
+func (b Behind) Row() [4]string {
+	if b.Newest == "" {
+		return [4]string{b.Pin, b.Locked, "-", "its source cannot list its versions"}
+	}
+	return [4]string{b.Pin, b.Locked, b.Allowed, b.Newest}
+}
+
+// Said gives a pin's standing in words, and the command that moves it where there is one.
+func (b Behind) Said() string {
+	key, _, _ := strings.Cut(b.Pin[strings.Index(b.Pin, ":"):], "@")
+	key = b.Pin[:strings.Index(b.Pin, ":")] + key
+	switch {
+	case b.Newest == "":
+		return fmt.Sprintf("%s stays at %s: its source cannot list its versions", b.Pin, b.Locked)
+	case b.Locked != b.Allowed:
+		return fmt.Sprintf("%s is at %s; it allows %s, and %s is out: kit tools upgrade %s moves the lock", b.Pin, b.Locked,
+			b.Allowed, b.Newest, key)
+	case b.Pin == key+"@"+b.Allowed:
+		return fmt.Sprintf("%s is at %s, the one version it allows; %s is out: kit tools upgrade --bump %s moves the pin",
+			b.Pin, b.Locked, b.Newest, key)
+	}
+	return fmt.Sprintf("%s is at %s, the newest it allows; %s is out: kit tools upgrade --bump %s moves the pin", b.Pin,
+		b.Locked, b.Newest, key)
 }
 
 // Outdated says each pin, or the one named, that is behind: whose locked version is not the newest it allows, or

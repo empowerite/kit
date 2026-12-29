@@ -118,16 +118,17 @@ const region = "# kit:begin - kit's line: it puts the pinned tools on the PATH; 
 
 // writes gives the steps that write kit.yml, kit.lock, and kit's line in an .envrc that exists, each only where it
 // changes, and each saying what it changes.
-func (r Repo) writes(d Desk, yml string, pinned []string, lock Lock) ([]plan.Operation, error) {
+func (r Repo) writes(d Desk, yml string, pinned, first []string, lock Lock) ([]plan.Operation, error) {
 	var ops []plan.Operation
 	if yml != r.KitYML {
-		ops = append(ops, plan.WriteFile(d.Files, r.Root, "kit.yml", []byte(yml), pinned...))
+		ops = append(ops, plan.WriteFile(d.Files, r.Root, "kit.yml", []byte(yml), append(slices.Clone(first), pinned...)...))
+		first = nil
 	}
 	if text := lock.JSON(); !bytes.Equal(text, r.KitLock) {
-		var detail []string
+		detail := first
 		for _, key := range slices.Sorted(maps.Keys(lock.Pins)) {
 			if l := lock.Pins[key]; !reflect.DeepEqual(l, r.Lock.Pins[key]) {
-				detail = append(detail, said(l)...)
+				detail = append(detail, said(l, r.Lock.Pins[key].Version)...)
 			}
 		}
 		ops = append(ops, plan.WriteFile(d.Files, r.Root, "kit.lock", text, detail...))
@@ -147,9 +148,17 @@ func (r Repo) writes(d Desk, yml string, pinned []string, lock Lock) ([]plan.Ope
 	return ops, nil
 }
 
-// said says a locked tool as a plan shows it: each platform's file, its digest, and what confirmed it.
-func said(l Locked) []string {
-	lines := []string{l.Pin + ", for each platform:"}
+// said says a locked tool as a plan shows it: the version it is locked at, where the pin is loose, and the one it
+// was locked at before, where that was another; then each platform's file, its digest, and what confirmed it.
+func said(l Locked, was string) []string {
+	head := l.Pin
+	if !strings.HasSuffix(l.Pin, "@"+l.Version) {
+		head += " at " + l.Version
+	}
+	if was != "" && was != l.Version {
+		head += ", which was " + was
+	}
+	lines := []string{head + ", for each platform:"}
 	for _, p := range sources.Platforms {
 		f := l.Files[p]
 		by := "confirmed by " + strings.Join(f.Confirmed, " and ")
@@ -213,7 +222,7 @@ func Add(ctx context.Context, d Desk, r Repo, text string, unconfirmed bool) (pl
 	if err := oneEach(lock); err != nil {
 		return plan.Plan{}, Locked{}, err
 	}
-	ops, err := r.writes(d, yml, []string{"pins " + pin.String()}, lock)
+	ops, err := r.writes(d, yml, []string{"pins " + pin.String()}, nil, lock)
 	return plan.Plan{Act: "tools add " + pin.String(), Operations: ops}, l, err
 }
 
@@ -244,7 +253,7 @@ func chosen(ctx context.Context, src sources.Source, pin sources.Pin, locked str
 		return "", fmt.Errorf("%s: %w", pin, err)
 	case spec.Exact():
 		return pin.Version, nil
-	case locked != "" && spec.Allows(locked):
+	case locked != "" && allows(pin, locked):
 		return locked, nil
 	}
 	return newest(ctx, src, pin, spec)
@@ -259,11 +268,16 @@ func newest(ctx context.Context, src sources.Source, pin sources.Pin, spec sourc
 	return newestOf(pin, spec, versions)
 }
 
-// newestOf gives the newest of a pin's versions that a spec allows.
+// newestOf gives the newest of a pin's versions that a spec allows, and says the fix where it allows none.
 func newestOf(pin sources.Pin, spec sources.Spec, versions []string) (string, error) {
 	version, ok := sources.Newest(spec, versions)
-	if !ok {
-		return "", fmt.Errorf("%s:%s@%s allows no release of %s: its newest is %s", pin.Source, pin.ID, spec.Text, pin.ID, versions[0])
+	switch {
+	case len(versions) == 0:
+		return "", fmt.Errorf("%s:%s@%s allows no release of %s: the source %s lists none: pin a version it holds, as %s:%s@1.2.3",
+			pin.Source, pin.ID, spec.Text, pin.ID, pin.Source, pin.Source, pin.ID)
+	case !ok:
+		return "", fmt.Errorf("%s:%s@%s allows no release of %s: its newest is %s: pin a version it allows, or kit tools "+
+			"upgrade --bump %s moves the pin", pin.Source, pin.ID, spec.Text, pin.ID, versions[0], pin.Key())
 	}
 	return version, nil
 }
@@ -305,6 +319,6 @@ func Relock(ctx context.Context, d Desk, r Repo, unconfirmed bool) (plan.Plan, e
 	if r.Rewritten != "" {
 		yml, detail = r.Rewritten, []string{"writes each pin with its source, the shape kit.yml takes now"}
 	}
-	ops, err := r.writes(d, yml, detail, lock)
+	ops, err := r.writes(d, yml, detail, nil, lock)
 	return plan.Plan{Act: "tools lock", Operations: ops}, err
 }

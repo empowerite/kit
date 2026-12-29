@@ -49,10 +49,14 @@ func Newest(s Spec, versions []string) (string, bool) {
 	return "", false
 }
 
-// Bumped gives the spec at a newer release, as precise as it was: 1.7 becomes 1.8 at 1.8.3, and latest stays latest.
+// Bumped gives the spec at a newer release, as precise as it was: 1.7 becomes 1.8 at 1.8.3, an exact version the
+// newest whole, and latest stays latest.
 func Bumped(s Spec, newest string) Spec {
-	if s.Text == "latest" {
+	switch {
+	case s.Text == "latest":
 		return s
+	case s.Exact():
+		return Spec{newest}
 	}
 	parts := strings.Split(newest, ".")
 	if n := strings.Count(s.Text, ".") + 1; n < len(parts) {
@@ -77,10 +81,13 @@ func partsOf(version string) []part {
 	return parts
 }
 
-// prerelease says whether a version is a pre-release: a part of it holds more than its number, as 1.8.0-rc.1 and
-// 2.0b1 do.
+// prerelease says whether a version is a pre-release: a letter follows the number of one of its parts, as in
+// 1.8.0-rc.1 and 2.0b1. A build's metadata, after a +, is none of it, and a date's dashes are no letters.
 func prerelease(version string) bool {
-	return slices.ContainsFunc(partsOf(version), func(p part) bool { return p.rest != "" })
+	version, _, _ = strings.Cut(version, "+")
+	return slices.ContainsFunc(partsOf(version), func(p part) bool {
+		return strings.ContainsFunc(p.rest, func(r rune) bool { return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' })
+	})
 }
 
 // compareVersions orders two versions part by part: by each part's number, then by what follows it, where a part
@@ -99,10 +106,38 @@ func compareVersions(a, b string) int {
 		case y.rest == "":
 			return -1
 		default:
-			return strings.Compare(x.rest, y.rest)
+			return compareRests(x.rest, y.rest)
 		}
 	}
 	return len(pa) - len(pb)
+}
+
+// compareRests orders what follows two parts' numbers, as rc9 and rc10: run by run, a run of digits by its number,
+// and the rest as text.
+func compareRests(a, b string) int {
+	for a != "" && b != "" {
+		ra, rb := run(a), run(b)
+		na, errA := strconv.Atoi(ra)
+		nb, errB := strconv.Atoi(rb)
+		switch {
+		case errA == nil && errB == nil && na != nb:
+			return na - nb
+		case (errA != nil || errB != nil) && ra != rb:
+			return strings.Compare(ra, rb)
+		}
+		a, b = a[len(ra):], b[len(rb):]
+	}
+	return len(a) - len(b)
+}
+
+// run gives the first run of a text: its digits, or what is not a digit.
+func run(text string) string {
+	digit := '0' <= text[0] && text[0] <= '9'
+	n := strings.IndexFunc(text, func(r rune) bool { return ('0' <= r && r <= '9') != digit })
+	if n < 0 {
+		return text
+	}
+	return text[:n]
 }
 
 // sortedVersions gives versions newest first.

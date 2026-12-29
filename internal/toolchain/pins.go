@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 
@@ -37,6 +38,19 @@ func Unpin(text string, pin sources.Pin) (string, error) {
 	}
 	if at := pinAt(tools, pin.Key()); at >= 0 {
 		tools.Content = slices.Delete(tools.Content, at, at+1)
+	}
+	if len(tools.Content) == 0 {
+		// An empty list is written [], on the line of its key, where a comment of that line would end it: the
+		// comment goes above.
+		key := doc.Content[0].Content[slices.Index(doc.Content[0].Content, tools)-1]
+		var said []string
+		for _, comment := range []string{key.HeadComment, key.LineComment, tools.HeadComment, tools.LineComment} {
+			if comment != "" {
+				said = append(said, comment)
+			}
+		}
+		key.HeadComment, key.LineComment, tools.HeadComment, tools.LineComment = strings.Join(said, "\n"), "", "", ""
+		tools.Style = yaml.FlowStyle
 	}
 	return encoded(doc)
 }
