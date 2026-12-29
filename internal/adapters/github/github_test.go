@@ -113,6 +113,37 @@ func TestTheRealClientOpensNothingForAnAddressNoMachineServes(t *testing.T) {
 	}
 }
 
+func TestAHeadHoldsACommitItIsOrIsAheadOf(t *testing.T) {
+	compare := func(commit, head string) string {
+		return "https://api.github.com/repos/o/r/compare/" + commit + "..." + head + "?per_page=1"
+	}
+	m := memory(map[string]Answer{
+		compare("c1", "h"):       {200, `{"status": "ahead", "ahead_by": 2, "behind_by": 0}`},
+		compare("h", "h"):        {200, `{"status": "identical"}`},
+		compare("c2", "h"):       {200, `{"status": "behind"}`},
+		compare("c3", "h"):       {200, `{"status": "diverged"}`},
+		compare("never", "h"):    {404, `{"message": "Not Found"}`},
+		compare("c4", "h"):       {500, `{"message": "broken"}`},
+		compare("a%2Fb", "h%3F"): {200, `{"status": "identical"}`},
+	})
+	changes := NewChanges("a-token", m)
+	for commit, want := range map[string]bool{"c1": true, "h": true, "c2": false, "c3": false, "never": false} {
+		if held, err := changes.Holds(ctx, "o/r", "h", commit); held != want || err != nil {
+			t.Errorf("Holds of %s = %v, %v; want %v", commit, held, err, want)
+		}
+	}
+	if h := m.Headers(); h["Authorization"] != "Bearer a-token" {
+		t.Errorf("Holds sent the headers %v", h)
+	}
+	if held, err := changes.Holds(ctx, "o/r", "h", "c4"); held || err == nil || !strings.Contains(err.Error(), "500: broken") {
+		t.Errorf("Holds where GitHub fails = %v, %v; want an error", held, err)
+	}
+	// What kit puts in the address is escaped, though a commit and a head are names of hex.
+	if held, err := changes.Holds(ctx, "o/r", "h?", "a/b"); !held || err != nil {
+		t.Errorf("Holds of a commit whose name an address would take apart = %v, %v", held, err)
+	}
+}
+
 func TestChangesOfABranchAreItsPullRequestsOfEveryState(t *testing.T) {
 	pulls := "https://api.github.com/repos/o/r/pulls?head=o%3A4%2Fa+b&per_page=100&state=all"
 	m := memory(map[string]Answer{pulls: {200, `[

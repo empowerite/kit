@@ -197,24 +197,13 @@ func TestBranchesReadsEachBranchAndItsCommit(t *testing.T) {
 	}
 }
 
-func TestDirtyIgnoredAndHeldAskGitWhatItSees(t *testing.T) {
+func TestDirtyAndIgnoredAskGitWhatItSees(t *testing.T) {
 	g := New(script(map[string]answer{
 		"ls-files --others --ignored --exclude-standard -z": {".env\x00.kit/bin/x\x00", 0},
 		"status --porcelain -z --untracked-files=all":       {"?? new\x00", 0},
-		"rev-list -n 1 aaa --not --remotes":                 {"", 0},
-		"rev-list -n 1 bbb --not --remotes":                 {"bbb\n", 0},
 	}))
 	if dirty, err := g.Dirty(ctx, "/r"); !dirty || err != nil {
 		t.Errorf("Dirty with a file git does not track = %v, %v; want true", dirty, err)
-	}
-	if held, err := g.Held(ctx, "/r", "aaa"); !held || err != nil {
-		t.Errorf("Held of a commit a remote holds = %v, %v; want true", held, err)
-	}
-	if held, err := g.Held(ctx, "/r", "bbb"); held || err != nil {
-		t.Errorf("Held of a commit of the branch's own = %v, %v; want false", held, err)
-	}
-	if held, err := g.Held(ctx, "/r", "ccc"); held || err == nil {
-		t.Errorf("Held of a commit git does not know = %v, %v; want an error", held, err)
 	}
 	if files, err := g.Ignored(ctx, "/r"); !reflect.DeepEqual(files, []string{".env", ".kit/bin/x"}) || err != nil {
 		t.Errorf("Ignored = %q, %v", files, err)

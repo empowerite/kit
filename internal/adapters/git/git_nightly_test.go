@@ -143,12 +143,6 @@ func TestTheWorksActsForReal(t *testing.T) {
 	if dirty, err := g.Dirty(ctx, dir+"/w pushed"); dirty || err != nil {
 		t.Errorf("Dirty of a clean tree = %v, %v; want false", dirty, err)
 	}
-	if held, err := g.Held(ctx, c, tips["pushed"]); !held || err != nil {
-		t.Errorf("Held of a pushed commit = %v, %v; want true", held, err)
-	}
-	if held, err := g.Held(ctx, c, tips["own"]); held || err != nil {
-		t.Errorf("Held of a commit of the branch's own = %v, %v; want false", held, err)
-	}
 	if url, err := g.Remote(ctx, c, "origin"); url != dir+"/origin.git" || err != nil {
 		t.Errorf("Remote = %q, %v", url, err)
 	}
@@ -183,8 +177,8 @@ func TestTheWorksActsForReal(t *testing.T) {
 	if err := g.Fetch(ctx, c, "origin"); err != nil {
 		t.Fatal(err)
 	}
-	if held, _ := g.Held(ctx, c, tips["pushed"]); held {
-		t.Error("after a fetch, a commit only a pruned branch held is still held")
+	if pruned := run(t, c, "branch", "--remotes", "--list", "origin/pushed"); pruned != "" {
+		t.Errorf("after a fetch, the remote-tracking branch of a branch the remote deleted is still there: %q", pruned)
 	}
 	if err := g.FastForward(ctx, c, "main", "origin/main"); err != nil || run(t, c, "rev-parse", "main") != run(t, c, "rev-parse", "origin/main") {
 		t.Errorf("FastForward where main is out gave %v", err)

@@ -62,8 +62,6 @@ type Git interface {
 	Dirty(ctx context.Context, dir string) (bool, error)
 	// Ignored gives the files git ignores in the working tree at dir, by their paths from its root.
 	Ignored(ctx context.Context, dir string) ([]string, error)
-	// Held says whether a remote-tracking branch holds commit, so that a remote holds it too.
-	Held(ctx context.Context, root, commit string) (bool, error)
 	// Remote gives the address the remote named remote fetches from, as the clone's config has it.
 	Remote(ctx context.Context, root, remote string) (string, error)
 	// Default gives the default branch of the remote named remote, as git keeps it, as "main".
@@ -109,6 +107,9 @@ type Change struct {
 type Changes interface {
 	// Of gives the changes of the repository repo, as "owner/name", whose branch is branch, newest first.
 	Of(ctx context.Context, repo, branch string) ([]Change, error)
+	// Holds says whether the commit head of repo's is commit, or has it among the commits it comes from. A commit the
+	// forge does not have, it does not hold. The forge keeps every head a change had, so what one holds stays held.
+	Holds(ctx context.Context, repo, head, commit string) (bool, error)
 }
 
 // Proof is the proof that a person is there: how it was given, and whether it is weaker than the machine's own, as a

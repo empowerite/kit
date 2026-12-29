@@ -138,7 +138,7 @@ func TestTidyForReal(t *testing.T) {
 	code := cli.Run(context.Background(), all, cli.Works(func() (works.Desk, error) { return d, nil }), []string{"tidy"}, &stdout, &stderr)
 	out := stdout.String()
 	if code != 0 || !strings.Contains(out, "dirty     worktrees/dirty     dirty") ||
-		!strings.Contains(out, "unpushed  worktrees/unpushed  unpushed") || !strings.Contains(out, "git branch done "+done) {
+		!strings.Contains(out, "unpushed  worktrees/unpushed  ahead") || !strings.Contains(out, "git branch done "+done) {
 		t.Fatalf("kit tidy gave %d:\n%s%s", code, out, stderr.String())
 	}
 	if _, err := os.Stat(c + "/worktrees/done"); !os.IsNotExist(err) {
