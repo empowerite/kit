@@ -74,7 +74,7 @@ func digestOf(dir string) (string, error) {
 		if info.IsDir() {
 			return nil
 		}
-		if strings.ContainsAny(rel, "\n") {
+		if !speakable(rel) {
 			return fmt.Errorf("%s holds %q, a name kit's digest of a tree cannot hold", dir, rel)
 		}
 		text, err := lineOf(at, rel, info)
@@ -92,11 +92,21 @@ func digestOf(dir string) (string, error) {
 	return "sha256:" + hex.EncodeToString(all.Sum(nil)), nil
 }
 
+// speakable says whether a name can stand in a line of a tree's digest, as kit's own rule says: one that holds no
+// control character, which could end the line, nor " -> ", which says where a link leads.
+func speakable(name string) bool {
+	control := func(r rune) bool { return r < 0x20 || r == 0x7f }
+	return !strings.Contains(name, " -> ") && !strings.ContainsFunc(name, control)
+}
+
 // lineOf gives a file's or a link's line of a tree's digest, by its path in the tree.
 func lineOf(at, rel string, info fs.FileInfo) (string, error) {
 	switch mode := info.Mode(); {
 	case mode&fs.ModeSymlink != 0:
 		target, err := os.Readlink(at)
+		if err == nil && !speakable(target) {
+			err = fmt.Errorf("%s leads to %q, a name kit's digest of a tree cannot hold", at, target)
+		}
 		return "link " + rel + " -> " + target + "\n", err
 	case mode.IsRegular():
 		body, err := os.ReadFile(at)

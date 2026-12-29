@@ -27,8 +27,12 @@ var (
 	checksumLimit int64 = 16 << 20
 )
 
-// links is the most links kit follows along one path, as a system follows no more than some such number.
-const links = 40
+// links is the most links kit follows along one path, as a system follows no more than some such number; linkLimit
+// is the most bytes a zip's link may lead to, as a system's paths are no longer.
+const (
+	links     = 40
+	linkLimit = 4096
+)
 
 // Unpack gives the tree a tool's file holds, by its format: each file and link in it, sorted by path, and each file's
 // bytes, by its path. raw is a program alone, kept under the file's own name, and gz one gzipped, under the name
@@ -59,7 +63,8 @@ func Unpack(name, format string, body []byte) ([]Node, map[string][]byte, error)
 	case "zip":
 		err = t.zip(body)
 	default:
-		return nil, nil, fmt.Errorf("%s is packed as %q, and kit reads raw, gz, tgz, tar.gz, tar.xz, and zip alone", name, format)
+		return nil, nil, fmt.Errorf("%s is packed as %q, and kit reads raw, gz, tgz, tar.gz, tar.xz, and zip alone",
+			name, format)
 	}
 	if err == nil {
 		err = t.whole()
@@ -108,7 +113,15 @@ func (t *unpacked) at(raw string) (string, error) {
 // speakable says whether a name can stand in a line of a tree's digest: one that holds no control character, which
 // could end the line, nor " -> ", which says where a link leads.
 func speakable(name string) bool {
-	return !strings.Contains(name, " -> ") && !strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
+	control := func(r rune) bool { return r < 0x20 || r == 0x7f }
+	return !strings.Contains(name, " -> ") && !strings.ContainsFunc(name, control)
+}
+
+// ascii says whether a name is ASCII alone. A file system that does not tell case apart folds the rest of Unicode
+// its own way, as macOS's takes U+13A0 and U+AB70 for one letter where Unicode's folding does not: only for ASCII can
+// kit find a link as every such system does.
+func ascii(name string) bool {
+	return !strings.ContainsFunc(name, func(r rune) bool { return r > 0x7f })
 }
 
 // file adds a file at its path in the archive, with its mode, no larger than kit takes.
@@ -146,6 +159,9 @@ func (t *unpacked) link(raw, target string) error {
 		return t.refuse("holds %s, a link that leads nowhere", p)
 	case !speakable(target):
 		return t.refuse("holds %s, a link to %q, a name kit cannot write in a tree's digest", p, target)
+	case !ascii(p) || !ascii(target):
+		return t.refuse("holds %s, a link to %s: kit takes a link only where its name and where it leads are ASCII, "+
+			"which every file system folds alike", p, target)
 	}
 	t.nodes = append(t.nodes, Node{Path: p, Mode: fs.ModeSymlink, Link: target})
 	return nil
@@ -172,7 +188,7 @@ func (t *unpacked) tar(r io.Reader) error {
 			err = t.file(h.Name, h.FileInfo().Mode(), tr)
 		case tar.TypeSymlink:
 			err = t.link(h.Name, h.Linkname)
-		case tar.TypeDir:
+		case tar.TypeDir, tar.TypeXGlobalHeader:
 		case tar.TypeLink:
 			err = t.other(h.Name, "a hard link")
 		default:
@@ -206,7 +222,11 @@ func (t *unpacked) zip(body []byte) error {
 			err = t.file(f.Name, mode, opened)
 		} else {
 			var target []byte
-			if target, err = io.ReadAll(io.LimitReader(opened, 4096)); err == nil {
+			target, err = io.ReadAll(io.LimitReader(opened, linkLimit+1))
+			switch {
+			case err == nil && len(target) > linkLimit:
+				err = t.refuse("holds %s, a link to more than %d bytes, more than kit takes", path.Clean(f.Name), linkLimit)
+			case err == nil:
 				err = t.link(f.Name, string(target))
 			}
 		}
@@ -329,6 +349,9 @@ func programIn(name string, nodes []Node, files map[string][]byte, at string) ([
 		return nil, fmt.Errorf("%s holds no program at %s, which %v", name, at, err)
 	}
 	if body, ok := files[p]; ok {
+		if i := slices.IndexFunc(nodes, func(n Node) bool { return n.Path == p }); nodes[i].Mode&0o111 == 0 {
+			return nil, fmt.Errorf("%s holds %s, which may not be run: kit takes a program whose mode lets it run", name, at)
+		}
 		return body, nil
 	}
 	for _, n := range nodes {

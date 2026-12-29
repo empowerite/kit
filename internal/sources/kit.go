@@ -32,14 +32,19 @@ func List() (map[string]Template, error) {
 	return file.Tools, err
 }
 
-// expand fills a template's holes: {version}, {file}, and {dir}, which is the file's name without .tar.gz or .zip.
+// expand fills a template's holes: {version}, {file}, and {dir}, which is the file's name without what names its
+// format, as .tar.gz or .zip.
 func expand(template, version, file string) string {
 	return strings.NewReplacer("{version}", version, "{file}", file, "{dir}", dirOf(file)).Replace(template)
 }
 
-// dirOf gives a file's name without .tar.gz or .zip: the folder its archive most often holds.
+// dirOf gives a file's name without what names its format, as .tar.gz or .zip: the folder its archive most often
+// holds.
 func dirOf(file string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(file, ".tar.gz"), ".zip")
+	if format := formatOf(file); format != "raw" {
+		return strings.TrimSuffix(file, "."+format)
+	}
+	return file
 }
 
 // formatOf gives how a file is packed, by its name: a tar in gzip or xz, a zip, one file gzipped, or else the

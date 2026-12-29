@@ -189,6 +189,11 @@ func TestUnpackRefusesALinkThatLeavesTheTree(t *testing.T) {
 		err.Error() != "a.zip holds d/p, a special file: kit takes files and links alone" {
 		t.Errorf("Unpack of a zip's special file gave %v", err)
 	}
+	long := strings.Repeat("a/", 2049)
+	if _, _, err := Unpack("a.zip", "zip", pack(t, "zip", packed{name: "p", mode: 0o755, body: "x"}, packed{name: "l", link: long})); err == nil ||
+		err.Error() != "a.zip holds l, a link to more than 4096 bytes, more than kit takes" {
+		t.Errorf("Unpack of a zip's link past the limit gave %v", err)
+	}
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	raw, _ := w.CreateRaw(&zip.FileHeader{Name: "d/p", Method: 99})
@@ -209,6 +214,14 @@ func TestUnpackRefusesNamesAFileSystemTakesForOne(t *testing.T) {
 		{[]packed{{name: "b", link: "."}, {name: "s", link: "B/.."}}, "a.tgz holds s, a link to B/.., which names b as B, where case is not told apart"},
 		{[]packed{{name: "b", link: "."}, {name: "s", link: "B/B/../.."}}, "a.tgz holds s, a link to B/B/../.., which names b as B, where case is not told apart"},
 		{[]packed{{name: "s", link: "x"}, {name: "S/t", link: "y"}}, "a.tgz holds S/t, whose path goes through S, a link"},
+		// APFS takes U+13A0 and U+AB70 for one name, and Unicode's case folding does not: no folding of kit's can
+		// stand for every file system's, so a link is ASCII alone.
+		{[]packed{{name: "bin/tool", mode: 0o755, body: "x"}, {name: "\u13a0", link: "."}, {name: "up", link: "\uab70/\uab70/../.."}},
+			"a.tgz holds \u13a0, a link to .: kit takes a link only where its name and where it leads are ASCII, " +
+				"which every file system folds alike"},
+		{[]packed{{name: "bin/tool", mode: 0o755, body: "x"}, {name: "up", link: "\uab70/.."}},
+			"a.tgz holds up, a link to \uab70/..: kit takes a link only where its name and where it leads are ASCII, " +
+				"which every file system folds alike"},
 		{[]packed{{name: "A", mode: 0o644, body: "x"}, {name: "a", mode: 0o644, body: "y"}},
 			"a.tgz holds A and a, one name where case is not told apart"},
 		{[]packed{{name: "D/x", mode: 0o644, body: "x"}, {name: "d/y", mode: 0o644, body: "y"}},
@@ -228,6 +241,14 @@ func TestUnpackRefusesNamesAFileSystemTakesForOne(t *testing.T) {
 	}
 }
 
+func TestUnpackTakesTheGlobalHeaderGitArchiveWrites(t *testing.T) {
+	nodes, _, err := Unpack("src.tar.gz", "tar.gz", pack(t, "tgz", packed{name: "pax_global_header", flag: tar.TypeXGlobalHeader},
+		packed{name: "repo-1.0/x", mode: 0o755, body: "x"}))
+	if err != nil || len(nodes) != 1 || nodes[0].Path != "repo-1.0/x" {
+		t.Errorf("Unpack of git archive's tar = %v, %v; want its file alone", nodes, err)
+	}
+}
+
 func TestUnpackKeepsALinkInsideTheTree(t *testing.T) {
 	node := []packed{
 		{name: "node-v24/bin/node", mode: 0o755, body: "node"},
@@ -235,9 +256,10 @@ func TestUnpackKeepsALinkInsideTheTree(t *testing.T) {
 		{name: "node-v24/lib/node_modules/npm/bin/npm-cli.js", mode: 0o755, body: "npm"},
 		{name: "node-v24/lib64", link: "lib"},
 		{name: "node-v24/npx", link: "lib64/node_modules/npm/bin/npm-cli.js"},
+		{name: "node-v24/README.md", mode: 0o644, body: "read me"},
 	}
 	nodes, files, err := Unpack("node.tar.xz", "tar.xz", pack(t, "tar.xz", node...))
-	if err != nil || len(nodes) != 5 || nodes[1] != (Node{Path: "node-v24/bin/npm", Mode: fs.ModeSymlink,
+	if err != nil || len(nodes) != 6 || nodes[2] != (Node{Path: "node-v24/bin/npm", Mode: fs.ModeSymlink,
 		Link: "../lib/node_modules/npm/bin/npm-cli.js"}) {
 		t.Fatalf("Unpack = %v, %v; want npm kept as a link", nodes, err)
 	}
@@ -248,10 +270,11 @@ func TestUnpackKeepsALinkInsideTheTree(t *testing.T) {
 		}
 	}
 	for at, said := range map[string]string{
-		"node-v24/bin/none": "node.tar.xz holds no node-v24/bin/none",
-		"node-v24/bin":      "node.tar.xz holds node-v24/bin as a folder, and not as a file: kit takes a program that is a file",
-		"node-v24/lib64":    "node.tar.xz holds node-v24/lib64 as a folder, and not as a file: kit takes a program that is a file",
-		"../x":              "node.tar.xz holds no program at ../x, which leads out of the tree",
+		"node-v24/bin/none":  "node.tar.xz holds no node-v24/bin/none",
+		"node-v24/README.md": "node.tar.xz holds node-v24/README.md, which may not be run: kit takes a program whose mode lets it run",
+		"node-v24/bin":       "node.tar.xz holds node-v24/bin as a folder, and not as a file: kit takes a program that is a file",
+		"node-v24/lib64":     "node.tar.xz holds node-v24/lib64 as a folder, and not as a file: kit takes a program that is a file",
+		"../x":               "node.tar.xz holds no program at ../x, which leads out of the tree",
 	} {
 		if _, err := programIn("node.tar.xz", nodes, files, at); err == nil || err.Error() != said {
 			t.Errorf("programIn(%s) gave %v; want %q", at, err, said)

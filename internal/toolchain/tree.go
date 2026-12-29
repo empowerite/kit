@@ -47,6 +47,10 @@ func treeIn(files ports.Files, dir string) ([]Node, error) {
 			}
 			p := strings.TrimPrefix(below+"/"+name, "/")
 			at := dir + "/" + p
+			if !speakable(p) {
+				err = fmt.Errorf("%s holds %q, a name kit's digest of a tree cannot hold", dir, p)
+				break
+			}
 			var info fs.FileInfo
 			if info, err = files.Stat(at); err != nil {
 				break
@@ -57,6 +61,9 @@ func treeIn(files ports.Files, dir string) ([]Node, error) {
 			case mode&fs.ModeSymlink != 0:
 				var target string
 				target, err = files.ReadLink(at)
+				if err == nil && !speakable(target) {
+					err = fmt.Errorf("%s leads to %q, a name kit's digest of a tree cannot hold", at, target)
+				}
 				nodes = append(nodes, Node{Path: p, Mode: fs.ModeSymlink, Link: target})
 			case mode.IsRegular():
 				var body []byte

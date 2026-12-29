@@ -46,14 +46,16 @@ func tgz(t *testing.T, files map[string]string) []byte {
 	return b.Bytes()
 }
 
-// zipped gives a .zip that holds each file given, by its path.
+// zipped gives a .zip that holds each file given, by its path, each runnable.
 func zipped(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		text := files[name]
-		f, err := w.Create(name)
+		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		h.SetMode(0o755)
+		f, err := w.CreateHeader(h)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -443,6 +443,22 @@ func TestAFakeCloneIsMadeWorkByWork(t *testing.T) {
 	}
 }
 
+func TestTheUmaskTakesBitsFromWhatIsMade(t *testing.T) {
+	f := NewFiles()
+	f.Umask = 0o077
+	must(t, f.Write("/d/file", nil, 0o755))
+	must(t, f.Write("/d/file", nil, 0o644))
+	for at, want := range map[string]fs.FileMode{"/d": fs.ModeDir | 0o700, "/d/file": 0o700} {
+		if info, _ := f.Stat(at); info.Mode() != want {
+			t.Errorf("%s is %v; want %v, the umask's bits taken out", at, info.Mode(), want)
+		}
+	}
+	must(t, f.Chmod("/d/file", 0o555))
+	if info, _ := f.Stat("/d/file"); info.Mode() != 0o555 {
+		t.Errorf("Chmod gave %v; want 0555, which no umask touches", info.Mode())
+	}
+}
+
 func TestAReadOnlyDirectoryTakesNothingNewAndGivesNothingUp(t *testing.T) {
 	f := NewFiles()
 	must(t, f.Write("/ro/file", nil, 0o644))

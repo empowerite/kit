@@ -99,8 +99,9 @@ func lay(files ports.Files, at string, nodes []Node, bodies map[string][]byte) e
 		var err error
 		if n.Mode&fs.ModeSymlink != 0 {
 			err = files.Link(n.Link, p)
-		} else {
-			err = files.Write(p, bodies[n.Path], n.Mode.Perm())
+		} else if err = files.Write(p, bodies[n.Path], n.Mode.Perm()); err == nil {
+			// The system's umask takes bits from a file's mode as it is made: the tree's mode is set whole.
+			err = files.Chmod(p, n.Mode.Perm())
 		}
 		if err != nil {
 			return err
@@ -325,7 +326,8 @@ func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 		if err != nil {
 			return plan.Plan{}, err
 		}
-		ops = append(ops, fetch{d, key, f, r.Lock.Pins[key].Entry.Files[sources.Platform(d.Machine.Platform())].Format, cache})
+		format := r.Lock.Pins[key].Entry.Files[sources.Platform(d.Machine.Platform())].Format
+		ops = append(ops, fetch{d, key, f, format, cache})
 		for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
 			programs[name] = true
 			ops = append(ops, plan.Place(d.Files, d.Git, r.Root, "bin/"+name, nil, "../kit"))
@@ -640,5 +642,5 @@ func fetchedHere(d Desk, r Repo, cache, key string) string {
 			return "fetched here, and not what kit.lock names"
 		}
 	}
-	return "fetched here, and checked"
+	return "fetched here, and its programs checked"
 }

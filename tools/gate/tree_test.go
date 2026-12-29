@@ -102,6 +102,10 @@ func TestTheJudgeCannotJudgeWhatItCannotRead(t *testing.T) {
 	os.WriteFile(filepath.Join(newline, "a\nb"), nil, 0o444)
 	unreadable := t.TempDir()
 	os.WriteFile(filepath.Join(unreadable, "secret"), nil, 0o000)
+	arrow := t.TempDir()
+	os.WriteFile(filepath.Join(arrow, "a -> b"), nil, 0o444)
+	forged := t.TempDir()
+	os.Symlink("x\nfile 0555 0 y", filepath.Join(forged, "l"))
 	bad := filepath.Join(t.TempDir(), "kit.lock")
 	os.WriteFile(bad, []byte("not json"), 0o600)
 	for _, c := range []struct {
@@ -117,6 +121,10 @@ func TestTheJudgeCannotJudgeWhatItCannotRead(t *testing.T) {
 		{[]string{"--tree=" + newline, "--pin=kit:shellcheck", "--lock=" + lock},
 			"gate: kit:shellcheck: " + newline + " holds \"a\\nb\", a name kit's digest of a tree cannot hold\n"},
 		{[]string{"--tree=" + unreadable, "--pin=kit:shellcheck", "--lock=" + lock}, "gate: kit:shellcheck: open " + unreadable},
+		{[]string{"--tree=" + arrow, "--pin=kit:shellcheck", "--lock=" + lock},
+			"gate: kit:shellcheck: " + arrow + " holds \"a -> b\", a name kit's digest of a tree cannot hold\n"},
+		{[]string{"--tree=" + forged, "--pin=kit:shellcheck", "--lock=" + lock},
+			"gate: kit:shellcheck: " + filepath.Join(forged, "l") + " leads to \"x\\nfile 0555 0 y\", a name kit's digest of a tree cannot hold\n"},
 	} {
 		code, out := check(c.options...)
 		if code != 2 || !strings.HasPrefix(out, c.want) {

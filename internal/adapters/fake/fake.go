@@ -29,11 +29,12 @@ type entry struct {
 
 // Files is a machine's files, in memory. Fail makes an act fail: its key is the act's name and the path, as
 // "write /a/b", or a path's start followed by *, as "write /a/b.part-*", and its value is the error the act gives.
-// Now is the time each thing made, or changed, is stamped with.
+// Now is the time each thing made, or changed, is stamped with, and Umask takes bits from the mode of what is made.
 type Files struct {
 	at      map[string]*entry
 	Fail    map[string]error
 	Now     time.Time
+	Umask   fs.FileMode // the bits taken out of the mode of what is made, as the system's umask does
 	changes int
 }
 
@@ -120,7 +121,7 @@ func (f *Files) Write(name string, data []byte, perm fs.FileMode) error {
 	if err := f.writable("open", name); err != nil {
 		return err
 	}
-	f.at[name] = f.changed(&entry{data: slices.Clone(data), perm: perm, made: f.Now})
+	f.at[name] = f.changed(&entry{data: slices.Clone(data), perm: perm &^ f.Umask, made: f.Now})
 	return nil
 }
 
@@ -238,7 +239,7 @@ func (f *Files) MakeDir(name string) error {
 		return err
 	}
 	for _, dir := range missing {
-		f.at[dir] = &entry{dir: true, perm: 0o755, made: f.Now}
+		f.at[dir] = &entry{dir: true, perm: 0o755 &^ f.Umask, made: f.Now}
 	}
 	return nil
 }

@@ -354,8 +354,14 @@ func TestFetchSaysWhatStandsInItsWay(t *testing.T) {
 		}
 	}
 	e := pinned(t)
-	e.Files.(*fake.Files).Fail["stat "+treeDir(t, e)] = errors.New("broken")
+	e.Files = rigid{e.Files.(*fake.Files)}
 	p, _ := Fetch(ctx, e, open(t, e))
+	if r := plan.Hydrate(ctx, p); r.Err == nil || !strings.HasPrefix(r.Err.Error(), "a folder is rigid") {
+		t.Errorf("with no folder's mode to be changed, hydrating the fetch gave %v", r.Err)
+	}
+	e = pinned(t)
+	e.Files.(*fake.Files).Fail["stat "+treeDir(t, e)] = errors.New("broken")
+	p, _ = Fetch(ctx, e, open(t, e))
 	if r := plan.Hydrate(ctx, p); r.Err == nil {
 		t.Error("with the cache unreadable, hydrating the fetch gave no error")
 	}
@@ -408,6 +414,23 @@ func (l lossy) Write(name string, data []byte, perm fs.FileMode) error {
 	return l.Files.Write(name, data, perm)
 }
 
+func (l lossy) Chmod(name string, perm fs.FileMode) error {
+	if strings.HasSuffix(name, l.at) {
+		return nil
+	}
+	return l.Files.Chmod(name, perm)
+}
+
+// rigid is a machine's files that change the mode of no folder.
+type rigid struct{ *fake.Files }
+
+func (r rigid) Chmod(name string, perm fs.FileMode) error {
+	if info, err := r.Stat(name); err == nil && info.IsDir() {
+		return errors.New("a folder is rigid")
+	}
+	return r.Files.Chmod(name, perm)
+}
+
 func TestFetchRefusesATreeTheCacheDoesNotHoldAsItWasLaidOut(t *testing.T) {
 	d := pinned(t)
 	files := d.Files.(*fake.Files)
@@ -422,6 +445,40 @@ func TestFetchRefusesATreeTheCacheDoesNotHoldAsItWasLaidOut(t *testing.T) {
 		if strings.HasPrefix(p, "/cache/kit/trees/") {
 			t.Errorf("a fetch whose tree the cache does not keep left %s", p)
 		}
+	}
+}
+
+func TestFetchLaysOutTheTreesModesWhateverTheUmask(t *testing.T) {
+	d := pinned(t)
+	d.Files.(*fake.Files).Umask = 0o077
+	hydrate(t, d)
+	for at, want := range map[string]fs.FileMode{program(t, d): 0o555, treeDir(t, d): fs.ModeDir | 0o555} {
+		if info, _ := d.Files.Stat(at); info.Mode() != want {
+			t.Errorf("under the umask 077, %s is %v; want %v", at, info.Mode(), want)
+		}
+	}
+}
+
+func TestATreeWhoseNameTheDigestCannotHoldIsMadeAgain(t *testing.T) {
+	// A newline in a link's target would let a line of the digest stand for another: kit takes it for no tree.
+	d := pinned(t)
+	hydrate(t, d)
+	files := d.Files.(*fake.Files)
+	files.Chmod(treeDir(t, d), 0o755)
+	files.Link("x\nfile 0555 0 y", treeDir(t, d)+"/a")
+	if _, err := treeIn(files, treeDir(t, d)); err == nil || err.Error() != treeDir(t, d)+"/a leads to \"x\\nfile 0555 0 y\", "+
+		"a name kit's digest of a tree cannot hold" {
+		t.Errorf("treeIn of a link to a name with a newline gave %v", err)
+	}
+	files.Write(treeDir(t, d)+"/b -> c", nil, 0o444)
+	files.Remove(treeDir(t, d) + "/a")
+	if _, err := treeIn(files, treeDir(t, d)); err == nil || err.Error() != treeDir(t, d)+" holds \"b -> c\", "+
+		"a name kit's digest of a tree cannot hold" {
+		t.Errorf("treeIn of a name with an arrow gave %v", err)
+	}
+	hydrate(t, d)
+	if _, err := files.Stat(treeDir(t, d) + "/b -> c"); err == nil {
+		t.Error("a tree that held a name its digest cannot hold was not made again")
 	}
 }
 
@@ -705,7 +762,7 @@ func TestToolsListsEachPinWithItsSource(t *testing.T) {
 		t.Errorf("Tools = %+v, %v; want %+v", got, err, want)
 	}
 	hydrate(t, d)
-	if got, _ := Tools(d, open(t, d)); got[1].State != "fetched here, and checked" {
+	if got, _ := Tools(d, open(t, d)); got[1].State != "fetched here, and its programs checked" {
 		t.Errorf("Tools gave %+v; want shellcheck fetched", got[1])
 	}
 	d.Files.(*fake.Files).Chmod(program(t, d), 0o755)

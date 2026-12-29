@@ -36,8 +36,8 @@ var programName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
 // Resolve locks a pin at its version from the entry its source gives: it reads each release once, and for each
 // platform it downloads the file, takes its digest, holds it to the digest GitHub keeps and to the checksum the tool
-// publishes, where there are any, and takes the digest of the whole tree it holds, and each program's own. A digest that nothing confirms is refused,
-// unless unconfirmed.
+// publishes, where there are any, and takes the digest of the whole tree it holds, and each program's own. A digest
+// that nothing confirms is refused, unless unconfirmed.
 func Resolve(ctx context.Context, releases ports.Releases, downloads ports.Downloads, pin sources.Pin,
 	read sources.Read, e sources.Entry, unconfirmed bool) (Locked, error) {
 	l := Locked{Pin: pin.String(), Version: pin.Version, Source: read, Entry: e, Files: map[sources.Platform]LockedFile{}}

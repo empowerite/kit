@@ -38,8 +38,8 @@ type Locked struct {
 }
 
 // LockedFile is the file of one platform: where it is downloaded from, its sha256, the digest of the tree it holds,
-// as TreeDigest takes it, each program in it, by its name, and what confirmed the file's digest beside kit's own download: "github", "published", or nothing, where it was
-// pinned with --unconfirmed.
+// as TreeDigest takes it, each program in it, by its name, and what confirmed the file's digest beside kit's own
+// download: "github", "published", or nothing, where it was pinned with --unconfirmed.
 type LockedFile struct {
 	URL       string                   `json:"url"`
 	Digest    string                   `json:"digest"`
