@@ -29,11 +29,12 @@ type entry struct {
 
 // Files is a machine's files, in memory. Fail makes an act fail: its key is the act's name and the path, as
 // "write /a/b", or a path's start followed by *, as "write /a/b.part-*", and its value is the error the act gives.
-// Now is the time each thing made, or changed, is stamped with.
+// Now is the time each thing made, or changed, is stamped with, and Umask takes bits from the mode of what is made.
 type Files struct {
 	at      map[string]*entry
 	Fail    map[string]error
 	Now     time.Time
+	Umask   fs.FileMode // the bits taken out of the mode of what is made, as the system's umask does
 	changes int
 }
 
@@ -57,6 +58,15 @@ func (f *Files) failing(act, name string) error {
 		if start, ok := strings.CutSuffix(key, "*"); ok && strings.HasPrefix(act+" "+name, start) {
 			return err
 		}
+	}
+	return nil
+}
+
+// writable refuses an act that adds or takes out name where the directory that holds it is read-only, as the system
+// does.
+func (f *Files) writable(op, name string) error {
+	if e, ok := f.at[path.Dir(name)]; ok && e.dir && e.perm&0o200 == 0 {
+		return &fs.PathError{Op: op, Path: name, Err: fs.ErrPermission}
 	}
 	return nil
 }
@@ -108,7 +118,10 @@ func (f *Files) Write(name string, data []byte, perm fs.FileMode) error {
 		f.changed(e).data = slices.Clone(data)
 		return nil
 	}
-	f.at[name] = f.changed(&entry{data: slices.Clone(data), perm: perm, made: f.Now})
+	if err := f.writable("open", name); err != nil {
+		return err
+	}
+	f.at[name] = f.changed(&entry{data: slices.Clone(data), perm: perm &^ f.Umask, made: f.Now})
 	return nil
 }
 
@@ -120,6 +133,9 @@ func (f *Files) Link(target, name string) error {
 		return &fs.PathError{Op: "symlink", Path: name, Err: fs.ErrExist}
 	}
 	if err := f.parent(name); err != nil {
+		return err
+	}
+	if err := f.writable("symlink", name); err != nil {
 		return err
 	}
 	f.at[name] = &entry{link: target, perm: 0o777, made: f.Now}
@@ -143,6 +159,9 @@ func (f *Files) Remove(name string) error {
 	}
 	if len(f.under(name)) > 0 {
 		return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrExist}
+	}
+	if err := f.writable("remove", name); err != nil {
+		return err
 	}
 	delete(f.at, name)
 	return nil
@@ -207,10 +226,20 @@ func (f *Files) MakeDir(name string) error {
 			return &fs.PathError{Op: "mkdir", Path: dir, Err: fs.ErrExist}
 		}
 	}
+	var missing []string
 	for dir := name; dir != "/"; dir = path.Dir(dir) {
 		if _, ok := f.at[dir]; !ok {
-			f.at[dir] = &entry{dir: true, perm: 0o755, made: f.Now}
+			missing = append(missing, dir)
 		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if err := f.writable("mkdir", missing[len(missing)-1]); err != nil {
+		return err
+	}
+	for _, dir := range missing {
+		f.at[dir] = &entry{dir: true, perm: 0o755 &^ f.Umask, made: f.Now}
 	}
 	return nil
 }
@@ -227,6 +256,9 @@ func (f *Files) Rename(from, to string) error {
 		return &fs.PathError{Op: "rename", Path: to, Err: fs.ErrExist}
 	}
 	if err := f.parent(to); err != nil {
+		return err
+	}
+	if err := errors.Join(f.writable("rename", from), f.writable("rename", to)); err != nil {
 		return err
 	}
 	for _, p := range f.under(from) {

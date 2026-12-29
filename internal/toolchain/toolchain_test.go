@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"reflect"
 	"slices"
@@ -47,14 +46,16 @@ func tgz(t *testing.T, files map[string]string) []byte {
 	return b.Bytes()
 }
 
-// zipped gives a .zip that holds each file given, by its path.
+// zipped gives a .zip that holds each file given, by its path, each runnable.
 func zipped(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		text := files[name]
-		f, err := w.Create(name)
+		h := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		h.SetMode(0o755)
+		f, err := w.CreateHeader(h)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +227,7 @@ func TestPinWritesTheVersionAndKeepsTheRest(t *testing.T) {
 	}
 }
 
-func TestResolveRecordsBothDigestsForEveryPlatform(t *testing.T) {
+func TestResolveRecordsTheFilesTreesAndProgramsDigestsForEveryPlatform(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
 	got, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false)
@@ -239,7 +240,8 @@ func TestResolveRecordsBothDigestsForEveryPlatform(t *testing.T) {
 	}
 	file := got.Files["linux/amd64"]
 	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.x86_64.tar.gz")
-	want := LockedFile{URL: url, Digest: sha(f.files[url]), Programs: map[string]LockedProgram{"shellcheck": {
+	nodes, _, _ := Unpack("a.tar.gz", "tar.gz", f.files[url])
+	want := LockedFile{URL: url, Digest: sha(f.files[url]), Tree: TreeDigest(nodes), Programs: map[string]LockedProgram{"shellcheck": {
 		Path: "shellcheck-v0.11.0/shellcheck", Digest: sha([]byte("shellcheck 0.11.0 for linux/amd64"))}}, Confirmed: []string{"github"}}
 	if !reflect.DeepEqual(file, want) {
 		t.Errorf("Resolve gave for linux/amd64 %+v; want %+v", file, want)
@@ -377,35 +379,6 @@ func TestResolveSaysADownloadThatFails(t *testing.T) {
 	}
 }
 
-func TestArchiveReadsTarGzAndZip(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		body []byte
-	}{
-		{"a.tar.gz", tgz(t, map[string]string{"d/p": "program", "d/q": "other"})},
-		{"a.zip", zipped(t, map[string]string{"d/q": "other", "d/p": "program"})},
-	} {
-		got, err := extract(c.name, c.body, "d/p")
-		if err != nil || string(got) != "program" {
-			t.Errorf("extract(%s) = %q, %v; want the program", c.name, got, err)
-		}
-	}
-	if _, err := extract("a.tar.xz", nil, "p"); err == nil || !strings.Contains(err.Error(), ".tar.gz and .zip") {
-		t.Errorf("extract of a .tar.xz gave %v; want one that names what kit reads", err)
-	}
-	if _, err := extract("a.zip", []byte("not a zip"), "p"); err == nil {
-		t.Error("extract of a broken zip gave no error")
-	}
-	broken := tgz(t, map[string]string{"d/p": "program"})
-	if _, err := extract("a.tar.gz", broken[:len(broken)/2], "d/p"); err == nil {
-		t.Error("extract of a broken tar.gz gave no error")
-	}
-	if _, err := extract("a.zip", zipped(t, map[string]string{"d/q": "x"}), "d/p"); err == nil ||
-		!strings.Contains(err.Error(), "holds no d/p") {
-		t.Errorf("extract of a zip without the program gave %v", err)
-	}
-}
-
 func TestResolveReadsTheReleaseOnce(t *testing.T) {
 	f := newForge()
 	if _, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", shellcheck(t, f, "0.11.0", true), false); err != nil || f.asked != 1 {
@@ -511,74 +484,6 @@ func TestResolveRefusesMoreThanKitTakes(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "holds more than 10 bytes") {
 			t.Errorf("Resolve of %s past the limit gave %v; want it refused", c.pin, err)
 		}
-	}
-}
-
-// entries gives a .tar.gz that holds one entry at d/p, of the kind given, with no bytes of its own.
-func entries(t *testing.T, flag byte) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	z := gzip.NewWriter(&b)
-	w := tar.NewWriter(z)
-	h := &tar.Header{Name: "d/p", Mode: 0o755, Typeflag: flag, Linkname: "d/q"}
-	if flag == tar.TypeDir {
-		h.Name = "d/p/"
-	}
-	if err := w.WriteHeader(h); err != nil {
-		t.Fatal(err)
-	}
-	w.Close()
-	z.Close()
-	return b.Bytes()
-}
-
-func TestArchiveTakesAProgramThatIsAFileAlone(t *testing.T) {
-	for flag, said := range map[byte]string{tar.TypeSymlink: "as a link", tar.TypeLink: "as a hard link",
-		tar.TypeDir: "as a directory", tar.TypeFifo: "as a special file"} {
-		program := "d/p"
-		if flag == tar.TypeDir {
-			program = "d/p/"
-		}
-		if _, err := extract("a.tar.gz", entries(t, flag), program); err == nil || !strings.Contains(err.Error(), said) {
-			t.Errorf("extract of a tar's entry of kind %q gave %v; want %q", flag, err, said)
-		}
-	}
-	for mode, said := range map[fs.FileMode]string{fs.ModeSymlink | 0o777: "as a link", fs.ModeDir | 0o755: "as a directory",
-		fs.ModeNamedPipe | 0o644: "as a special file"} {
-		var b bytes.Buffer
-		w := zip.NewWriter(&b)
-		h := &zip.FileHeader{Name: "d/p"}
-		h.SetMode(mode)
-		f, _ := w.CreateHeader(h)
-		f.Write([]byte("d/q"))
-		w.Close()
-		if _, err := extract("a.zip", b.Bytes(), "d/p"); err == nil || !strings.Contains(err.Error(), said) {
-			t.Errorf("extract of a zip's entry of mode %v gave %v; want %q", mode, err, said)
-		}
-	}
-	var b bytes.Buffer
-	w := zip.NewWriter(&b)
-	raw, _ := w.CreateRaw(&zip.FileHeader{Name: "d/p", Method: 99})
-	raw.Write([]byte("x"))
-	w.Close()
-	if _, err := extract("a.zip", b.Bytes(), "d/p"); err == nil || !strings.HasPrefix(err.Error(), "a.zip: ") {
-		t.Errorf("extract of a zip compressed in a way Go does not read gave %v", err)
-	}
-	// Bytes that do not compress, so that cutting the archive's end cuts the program.
-	var noise strings.Builder
-	for i := 0; i < 200; i++ {
-		noise.WriteString(sha([]byte{byte(i)}))
-	}
-	cut := tgz(t, map[string]string{"d/p": noise.String()})
-	if _, err := extract("a.tar.gz", cut[:len(cut)-2000], "d/p"); err == nil || !strings.Contains(err.Error(), "a.tar.gz: d/p: ") {
-		t.Errorf("extract of a tar.gz cut off inside the program gave %v", err)
-	}
-	was := programLimit
-	programLimit = 3
-	defer func() { programLimit = was }()
-	if _, err := extract("a.tar.gz", tgz(t, map[string]string{"d/p": "four"}), "d/p"); err == nil ||
-		!strings.Contains(err.Error(), "more than 3 bytes") {
-		t.Errorf("extract of a program past the limit gave %v", err)
 	}
 }
 

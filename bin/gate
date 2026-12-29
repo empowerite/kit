@@ -5,8 +5,8 @@
 # The rules the tree itself keeps (its layers, its formatting, one module, every file in every build) are a test
 # among them, in tools/layers.
 #
-# The gate builds kit, and has it fetch the tools kit.lock pins; the judge then holds each program to the lock
-# itself, so the gate does not take kit's word that a tool is the one pinned. --trust=checkout trusts this checkout
+# The gate builds kit, and has it fetch the tools kit.lock pins; the judge then holds each tool's whole tree to the
+# lock itself, so the gate does not take kit's word that a tool is the one pinned. --trust=checkout trusts this checkout
 # for the run alone: to run the gate is the person's own act.
 #
 # usage: bin/gate [--keep=<directory>]
@@ -79,15 +79,23 @@ go build -o "${work}/kit" ./cmd/kit
 step='the tools'
 if ! "${work}/kit" tools check > "${made}/tools.txt" 2>&1 \
   || ! "${work}/kit" tools fetch --trust=checkout >> "${made}/tools.txt" 2>&1 \
-  || ! shellcheck=$("${work}/kit" tools path shellcheck --trust=checkout 2>> "${made}/tools.txt")
+  || ! shellcheck=$("${work}/kit" tools path shellcheck --trust=checkout 2>> "${made}/tools.txt") \
+  || ! tree=$("${work}/kit" tools where kit:shellcheck --trust=checkout 2>> "${made}/tools.txt")
 then
   cat "${made}/tools.txt"
   echo 'gate: tools: kit cannot give the tools kit.lock pins: its lines are above' | tee "${made}/verdict.txt"
   exit 1
 fi
-if ! "${work}/judge" --program="${shellcheck}" --pin=kit:shellcheck --lock=kit.lock >> "${made}/tools.txt"
+if ! "${work}/judge" --tree="${tree}" --pin=kit:shellcheck --lock=kit.lock >> "${made}/tools.txt"
 then
   tail -n 1 "${made}/tools.txt" | tee "${made}/verdict.txt"
+  exit 1
+fi
+# The program the gate runs is the one in the tree the judge held to the lock.
+if [[ "${shellcheck}" != "${tree}/"* ]]
+then
+  echo "gate: kit:shellcheck: refused: ${shellcheck} is not in the tree ${tree} the judge held to kit.lock" \
+    | tee "${made}/verdict.txt"
   exit 1
 fi
 

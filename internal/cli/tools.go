@@ -216,6 +216,21 @@ func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 			fmt.Fprintln(out.Stdout, path)
 			return 0
 		},
+		"tools where": func(ctx context.Context, call Call, out Out) int {
+			d, r, err := opened(ctx, call, desk)
+			var dir string
+			if err == nil {
+				dir, err = toolchain.Where(ctx, d, r, call.Args[0])
+			}
+			if err != nil {
+				return fail(out, err)
+			}
+			if out.JSON {
+				return Print(out, "where", map[string]string{"tool": call.Args[0], "where": dir})
+			}
+			fmt.Fprintln(out.Stdout, dir)
+			return 0
+		},
 		"exec": func(ctx context.Context, call Call, out Out) int {
 			d, r, err := opened(ctx, call, desk)
 			if err != nil {

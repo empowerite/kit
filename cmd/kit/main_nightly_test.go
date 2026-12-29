@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,15 @@ func TestShellcheckPinnedFetchedAndRunForReal(t *testing.T) {
 	}
 	// The cache is the test's own: on macOS kit's is under HOME, and on Linux under XDG_CACHE_HOME.
 	cache := t.TempDir()
+	// kit leaves each tree it fetches read-only, folders too, so the test makes them writable for its own clean-up.
+	t.Cleanup(func() {
+		filepath.WalkDir(cache, func(at string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				os.Chmod(at, 0o755)
+			}
+			return nil
+		})
+	})
 	env := append(os.Environ(), "XDG_CACHE_HOME="+cache, "HOME="+cache, "XDG_STATE_HOME="+state)
 	// With no trust recorded, a trust for this run alone reaches what kit exec runs.
 	once := exec.Command(kit, "exec", "--trust=checkout", "--", "shellcheck", "--version")

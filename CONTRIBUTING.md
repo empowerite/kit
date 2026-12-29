@@ -44,7 +44,8 @@ are taken with git and `gh`: kit does not run them.
 
 - `go vet` objects, or `gofmt` would change a file
 - `kit tools check` finds what the tools kit.yml pins and kit.lock locks lack, or kit cannot fetch them
-- the program kit fetched is not the one kit.lock names: the gate's judge reads the lock itself
+- a tool kit fetched is not the tree kit.lock names, file for file: the gate's judge reads the lock, and takes the
+  tree's digest itself
 - shellcheck, at the version kit.lock pins, finds anything in a script of the repository's
 - a test fails, or a package does not build
 - a test skips itself: a skip passes no gate

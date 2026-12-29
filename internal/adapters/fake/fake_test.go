@@ -442,3 +442,47 @@ func TestAFakeCloneIsMadeWorkByWork(t *testing.T) {
 		t.Errorf("Put gave %+v", got)
 	}
 }
+
+func TestTheUmaskTakesBitsFromWhatIsMade(t *testing.T) {
+	f := NewFiles()
+	f.Umask = 0o077
+	must(t, f.Write("/d/file", nil, 0o755))
+	must(t, f.Write("/d/file", nil, 0o644))
+	for at, want := range map[string]fs.FileMode{"/d": fs.ModeDir | 0o700, "/d/file": 0o700} {
+		if info, _ := f.Stat(at); info.Mode() != want {
+			t.Errorf("%s is %v; want %v, the umask's bits taken out", at, info.Mode(), want)
+		}
+	}
+	must(t, f.Chmod("/d/file", 0o555))
+	if info, _ := f.Stat("/d/file"); info.Mode() != 0o555 {
+		t.Errorf("Chmod gave %v; want 0555, which no umask touches", info.Mode())
+	}
+}
+
+func TestAReadOnlyDirectoryTakesNothingNewAndGivesNothingUp(t *testing.T) {
+	f := NewFiles()
+	must(t, f.Write("/ro/file", nil, 0o644))
+	must(t, f.Write("/rw/file", nil, 0o644))
+	must(t, f.Chmod("/ro", 0o555))
+	for what, err := range map[string]error{
+		"Write of a new file": f.Write("/ro/new", nil, 0o644),
+		"Write below it":      f.Write("/ro/sub/new", nil, 0o644),
+		"MakeDir below it":    f.MakeDir("/ro/sub/deeper"),
+		"Link":                f.Link("file", "/ro/link"),
+		"Remove":              f.Remove("/ro/file"),
+		"Rename out of it":    f.Rename("/ro/file", "/moved"),
+		"Rename into it":      f.Rename("/rw/file", "/ro/other"),
+	} {
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s in a read-only directory gave %v; want fs.ErrPermission", what, err)
+		}
+	}
+	if want := []string{"/ro", "/ro/file", "/rw", "/rw/file"}; !reflect.DeepEqual(f.Paths(), want) {
+		t.Errorf("Paths = %q; want %q, as before", f.Paths(), want)
+	}
+	must(t, f.Write("/ro/file", []byte("x"), 0o644))
+	must(t, f.MakeDir("/ro"))
+	must(t, f.Chmod("/ro", 0o755))
+	must(t, f.Rename("/ro/file", "/ro/moved"))
+	must(t, f.Remove("/ro/moved"))
+}

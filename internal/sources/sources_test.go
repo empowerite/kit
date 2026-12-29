@@ -228,6 +228,26 @@ func TestKitsListNamesAllFourPlatformsForEveryTool(t *testing.T) {
 	}
 }
 
+func TestATemplatesDirIsTheFileWithoutWhatSaysItsFormat(t *testing.T) {
+	for file, want := range map[string]string{"x-1.0.tar.gz": "x-1.0", "x-1.0.tgz": "x-1.0", "x-1.0.tar.xz": "x-1.0",
+		"x-1.0.zip": "x-1.0", "x-1.0.gz": "x-1.0", "x-1.0": "x-1.0"} {
+		e := Template{GitHub: "me/x", Tag: "{version}", Files: map[Platform]string{"linux/amd64": file}, Program: "{dir}/x"}.At("1.0")
+		if got := e.Files["linux/amd64"].Programs["x"]; got != want+"/x" {
+			t.Errorf("{dir}/x of %s is %q; want %q", file, got, want+"/x")
+		}
+	}
+}
+
+func TestATemplateNamesEachFilesFormatByItsName(t *testing.T) {
+	for file, want := range map[string]string{"a.tar.gz": "tar.gz", "a.tgz": "tgz", "a.tar.xz": "tar.xz", "a.zip": "zip",
+		"a.gz": "gz", "jq-linux-amd64": "raw", "jq-1.8.1": "raw"} {
+		e := Template{GitHub: "me/a", Tag: "{version}", Files: map[Platform]string{"linux/amd64": file}, Program: "a"}.At("1.0")
+		if got := e.Files["linux/amd64"].Format; got != want {
+			t.Errorf("the format of %s is %q; want %q", file, got, want)
+		}
+	}
+}
+
 func TestGithubKindGivesTheEntryItsSettingsHold(t *testing.T) {
 	configs, _, err := ReadConfigs(yml("sources:\n  mine:\n    kind: github\n    entries:\n      me/mine:\n" +
 		"        tag: mine-{version}\n        program: \"{dir}/mine\"\n        checksums: checksums.txt\n" +

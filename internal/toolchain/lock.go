@@ -37,12 +37,13 @@ type Locked struct {
 	Files   map[sources.Platform]LockedFile `json:"files"`
 }
 
-// LockedFile is the file of one platform: where it is downloaded from, its sha256, each program in it, by its name,
-// and what confirmed the file's digest beside kit's own download: "github", "published", or nothing, where it was
-// pinned with --unconfirmed.
+// LockedFile is the file of one platform: where it is downloaded from, its sha256, the digest of the tree it holds,
+// as TreeDigest takes it, each program in it, by its name, and what confirmed the file's digest beside kit's own
+// download: "github", "published", or nothing, where it was pinned with --unconfirmed.
 type LockedFile struct {
 	URL       string                   `json:"url"`
 	Digest    string                   `json:"digest"`
+	Tree      string                   `json:"tree,omitempty"`
 	Programs  map[string]LockedProgram `json:"programs"`
 	Confirmed []string                 `json:"confirmed"`
 }
@@ -227,6 +228,9 @@ func checkFiles(key string, entry sources.Entry, l Locked) []Finding {
 			relock("the lock would fetch what no pin names; its digest holds the bytes, and not where they come from",
 				"kit.lock fetches %s for %s from %s, which is not the file its entry names", key, p, f.URL)
 			continue
+		}
+		if f.Tree == "" {
+			relock("kit fetches no tool whose tree it cannot check", "kit.lock holds no digest of %s's tree for %s", key, p)
 		}
 		for _, name := range slices.Sorted(maps.Keys(want.Programs)) {
 			got := f.Programs[name]

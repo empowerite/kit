@@ -1,7 +1,7 @@
 # tools.yml - the tools kit knows how to fetch: where each one's releases are, and which file is for each platform
 #
 # In each entry, {version} is the tool's version, {file} is the file of a platform, and {dir} is that file's name
-# without .tar.gz or .zip. checksums names the release's file of checksums: one beside each file, with {file} or {dir}
+# without what names its format: .tar.gz, .tgz, .tar.xz, .zip, or .gz. checksums names the release's file of checksums: one beside each file, with {file} or {dir}
 # in its name, which may hold the sha256 alone; or one the whole release shares, as checksums.txt, whose lines name
 # each file. A repository gives an entry of its own, in the same shape, in a source of the kind github in its kit.yml,
 # under entries:, keyed by the repository, with no github: of its own.

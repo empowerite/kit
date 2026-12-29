@@ -64,6 +64,7 @@
         "darwin/amd64": {
           "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.x86_64.tar.gz",
           "digest": "sha256:c2c15e08df0e8fbc374c335b230a7ee958c313fa5714817a59aa59f1aa594f51",
+          "tree": "sha256:28f99b88ceb06912a048d58b275c4f0dde5cc57552ed7f3c6384129d134689dc",
           "programs": {
             "shellcheck": {
               "path": "shellcheck-v0.11.0/shellcheck",
@@ -77,6 +78,7 @@
         "darwin/arm64": {
           "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.gz",
           "digest": "sha256:339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f",
+          "tree": "sha256:dd7d20f2a9eceaa60f7925c500dd141b8116f27f30f95004bd99c963d64b3457",
           "programs": {
             "shellcheck": {
               "path": "shellcheck-v0.11.0/shellcheck",
@@ -90,6 +92,7 @@
         "linux/amd64": {
           "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.gz",
           "digest": "sha256:b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6",
+          "tree": "sha256:d7c3e9a8755af6e478c8648a5c50543a40208cc3ff30cc65714d6da5da43f7a0",
           "programs": {
             "shellcheck": {
               "path": "shellcheck-v0.11.0/shellcheck",
@@ -103,6 +106,7 @@
         "linux/arm64": {
           "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.gz",
           "digest": "sha256:68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc",
+          "tree": "sha256:ee7a8cc305d2aa4c62365e97f97e7b6f7dbdd7f2c0915118541f29c4c509e7b6",
           "programs": {
             "shellcheck": {
               "path": "shellcheck-v0.11.0/shellcheck",

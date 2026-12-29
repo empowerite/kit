@@ -36,8 +36,8 @@ var programName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
 // Resolve locks a pin at its version from the entry its source gives: it reads each release once, and for each
 // platform it downloads the file, takes its digest, holds it to the digest GitHub keeps and to the checksum the tool
-// publishes, where there are any, and takes each program's own digest. A digest that nothing confirms is refused,
-// unless unconfirmed.
+// publishes, where there are any, and takes the digest of the whole tree it holds, and each program's own. A digest
+// that nothing confirms is refused, unless unconfirmed.
 func Resolve(ctx context.Context, releases ports.Releases, downloads ports.Downloads, pin sources.Pin,
 	read sources.Read, e sources.Entry, unconfirmed bool) (Locked, error) {
 	l := Locked{Pin: pin.String(), Version: pin.Version, Source: read, Entry: e, Files: map[sources.Platform]LockedFile{}}
@@ -102,12 +102,17 @@ func Resolve(ctx context.Context, releases ports.Releases, downloads ports.Downl
 			return refuse("nothing confirms the digest of %s: GitHub keeps none, and %s publishes none. "+
 				"--unconfirmed pins it on kit's own download alone", file, pin.ID)
 		}
-		locked := LockedFile{URL: f.URL, Digest: got, Programs: map[string]LockedProgram{}, Confirmed: confirmed}
+		nodes, bodies, err := Unpack(file, f.Format, body)
+		if err != nil {
+			return refuse("%v", err)
+		}
+		locked := LockedFile{URL: f.URL, Digest: got, Tree: TreeDigest(nodes), Programs: map[string]LockedProgram{},
+			Confirmed: confirmed}
 		for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
 			if !programName.MatchString(name) {
 				return refuse("%q is no name for a program: kit links each program in .kit/bin by its name", name)
 			}
-			bytes, err := extract(file, body, f.Programs[name])
+			bytes, err := programIn(file, nodes, bodies, f.Programs[name])
 			if err != nil {
 				return refuse("%v", err)
 			}

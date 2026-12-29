@@ -1,6 +1,7 @@
 package toolchain
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -26,11 +27,13 @@ const direnv = "PATH_add .kit/bin\nwatch_file kit.yml kit.lock\n"
 // kitEnv is what .kit/env holds: the same words, for direnv's source_env .kit/env, which reads them from .kit/.
 const kitEnv = "PATH_add bin\nwatch_file ../kit.yml ../kit.lock\n"
 
-// programOf gives where the cache keeps a program, by its name: in a folder named for the program's own digest, so
-// that two programs from one archive are each kept whole.
-func programOf(cache, name string, p LockedProgram) (dir, program string) {
-	dir = cache + "/tools/" + hexOf(p.Digest)
-	return dir, dir + "/" + name
+// treeOf gives the folder of the cache that holds a file's tree: named for the tree's digest, so that a tree is kept
+// once, whichever pins and programs it serves.
+func treeOf(cache string, f LockedFile) string { return cache + "/trees/" + hexOf(f.Tree) }
+
+// programOf gives where the cache keeps a program: in its file's tree, at its path there.
+func programOf(cache string, f LockedFile, p LockedProgram) string {
+	return treeOf(cache, f) + "/" + p.Path
 }
 
 // hexOf gives a digest's hex, without its "sha256:".
@@ -49,20 +52,28 @@ func whole(files ports.Files, dir string) (bool, error) {
 // long.
 const stale = time.Hour
 
-// fill makes a folder of the cache, which is not there yet. It writes the file into a part named for this fetch
-// alone, so that two fetches of one tool at once never write into one part, and names the folder for its digest only
-// once the file is whole. Where another fetch named the folder first, that folder is kept, and this part goes. The
-// program is read-only; its folder is not, so that a person can clear the cache, and kit checks the program's digest
-// before every run, which a change in the folder cannot pass.
-func fill(files ports.Files, clock ports.Clock, dir, name string, data []byte) error {
+// fill makes a tree's folder of the cache, which is not there yet. It lays the tree out in a part named for this
+// fetch alone, so that two fetches of one tool at once never write into one part, makes it read-only, holds what the
+// part holds to the tree's digest, as a file system that takes two names for one could keep another tree, and names
+// the folder for its digest only once the tree is whole. Where another fetch named the folder first, that folder is
+// kept, and this part goes.
+func fill(files ports.Files, clock ports.Clock, dir, url string, nodes []Node, bodies map[string][]byte) error {
 	if err := sweep(files, clock, path.Dir(dir)); err != nil {
 		return err
 	}
 	part := dir + ".part-" + rand.Text()
-	if err := files.Write(part+"/"+name, data, 0o555); err != nil {
-		return err
+	err := lay(files, part, nodes, bodies)
+	if err == nil {
+		var laid []Node
+		laid, err = treeIn(files, part)
+		if got, want := TreeDigest(laid), TreeDigest(nodes); err == nil && got != want {
+			err = fmt.Errorf("kit laid out the tree of %s in the cache, and the cache holds another: its digest is %s, "+
+				"and kit.lock names %s", url, got, want)
+		}
 	}
-	err := files.Rename(part, dir)
+	if err == nil {
+		err = files.Rename(part, dir)
+	}
 	if err == nil {
 		return nil
 	}
@@ -72,10 +83,45 @@ func fill(files ports.Files, clock ports.Clock, dir, name string, data []byte) e
 	return scrap(files, part)
 }
 
+// lay writes a tree into a folder: each file, read-only, with its mode, and then each link, so that no file is
+// written through a link; then each folder, read-only, those deepest first, so that a folder takes what it holds
+// before it takes nothing more.
+func lay(files ports.Files, at string, nodes []Node, bodies map[string][]byte) error {
+	folders := map[string]bool{at: true}
+	linksLast := slices.SortedStableFunc(slices.Values(nodes), func(a, b Node) int {
+		return cmp.Compare(a.Mode&fs.ModeSymlink, b.Mode&fs.ModeSymlink)
+	})
+	for _, n := range linksLast {
+		p := at + "/" + n.Path
+		for dir := path.Dir(p); dir != at; dir = path.Dir(dir) {
+			folders[dir] = true
+		}
+		var err error
+		if n.Mode&fs.ModeSymlink != 0 {
+			err = files.Link(n.Link, p)
+		} else if err = files.Write(p, bodies[n.Path], n.Mode.Perm()); err == nil {
+			// The system's umask takes bits from a file's mode as it is made: the tree's mode is set whole.
+			err = files.Chmod(p, n.Mode.Perm())
+		}
+		if err != nil {
+			return err
+		}
+	}
+	deepest := slices.SortedFunc(maps.Keys(folders), func(a, b string) int {
+		return cmp.Or(len(b)-len(a), strings.Compare(a, b))
+	})
+	for _, dir := range deepest {
+		if err := files.Chmod(dir, 0o555); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sweep takes out the parts of the cache that fetches left when they stopped. A part that is gone already was taken
 // out by another kit that swept at the same time.
-func sweep(files ports.Files, clock ports.Clock, tools string) error {
-	names, err := files.List(tools)
+func sweep(files ports.Files, clock ports.Clock, trees string) error {
+	names, err := files.List(trees)
 	if err != nil {
 		return gone(err)
 	}
@@ -83,9 +129,9 @@ func sweep(files ports.Files, clock ports.Clock, tools string) error {
 		if !strings.Contains(name, ".part") {
 			continue
 		}
-		info, err := files.Stat(tools + "/" + name)
+		info, err := files.Stat(trees + "/" + name)
 		if err == nil && clock.Now().Sub(info.ModTime()) > stale {
-			err = scrap(files, tools+"/"+name)
+			err = scrap(files, trees+"/"+name)
 		}
 		if err = gone(err); err != nil {
 			return err
@@ -94,13 +140,30 @@ func sweep(files ports.Files, clock ports.Clock, tools string) error {
 	return nil
 }
 
-// scrap takes out a part of the cache: what it holds, and then the part.
-func scrap(files ports.Files, part string) error {
-	names, err := files.List(part)
-	for _, name := range names {
-		err = errors.Join(err, gone(files.Remove(part+"/"+name)))
+// scrap takes out a folder of the cache, and all it holds: each folder in it is made writable first, as kit made it
+// read-only. What is gone already is no error.
+func scrap(files ports.Files, at string) error {
+	info, err := files.Stat(at)
+	if err != nil {
+		return gone(err)
 	}
-	return errors.Join(gone(err), gone(files.Remove(part)))
+	if info.IsDir() {
+		err = files.Chmod(at, 0o755)
+		var names []string
+		if err == nil {
+			names, err = files.List(at)
+		}
+		for _, name := range names {
+			if err != nil {
+				break
+			}
+			err = scrap(files, at+"/"+name)
+		}
+		if err = gone(err); err != nil {
+			return err
+		}
+	}
+	return gone(files.Remove(at))
 }
 
 // gone gives no error where the error is that the file is not there.
@@ -117,13 +180,14 @@ func facts(files ports.Files, dir string) (string, error) {
 	return fmt.Sprintf("%s whole %v", dir, ready), err
 }
 
-// fetch fetches the programs of a pin's file for this platform into the cache, holding the file and each program to
-// the lock.
+// fetch fetches the tree of a pin's file for this platform into the cache, holding the file, the tree, and each
+// program to the lock.
 type fetch struct {
-	d     Desk
-	key   string
-	f     LockedFile
-	cache string
+	d      Desk
+	key    string
+	f      LockedFile
+	format string
+	cache  string
 }
 
 func (o fetch) Step() plan.Step {
@@ -131,39 +195,28 @@ func (o fetch) Step() plan.Step {
 		Hydrates: true}
 }
 
-// Facts says whether each program's folder is whole.
-func (o fetch) Facts(context.Context) (string, error) {
-	var said []string
-	for _, name := range slices.Sorted(maps.Keys(o.f.Programs)) {
-		dir, _ := programOf(o.cache, name, o.f.Programs[name])
-		fact, err := facts(o.d.Files, dir)
-		if err != nil {
-			return "", err
-		}
-		said = append(said, fact)
-	}
-	return strings.Join(said, "; "), nil
-}
+// Facts says whether the tree's folder is whole.
+func (o fetch) Facts(context.Context) (string, error) { return facts(o.d.Files, treeOf(o.cache, o.f)) }
 
-// missing gives the programs whose folders are not whole yet, and what kept it from telling, of any.
-func (o fetch) missing() ([]string, error) {
-	var names []string
-	var failed error
-	for _, name := range slices.Sorted(maps.Keys(o.f.Programs)) {
-		dir, _ := programOf(o.cache, name, o.f.Programs[name])
-		ready, err := whole(o.d.Files, dir)
-		failed = errors.Join(failed, err)
-		if !ready {
-			names = append(names, name)
-		}
-	}
-	return names, failed
-}
-
+// Apply fetches the tree where its folder is not whole, or holds another tree than the lock names, as one changed by
+// hand: that one is taken out, and made again.
 func (o fetch) Apply(ctx context.Context) error {
-	missing, err := o.missing()
-	if err != nil || len(missing) == 0 {
+	platform := sources.Platform(o.d.Machine.Platform())
+	if o.f.Tree == "" {
+		return fmt.Errorf("kit.lock holds no digest of %s's tree for %s: kit tools lock locks it again", o.key, platform)
+	}
+	dir := treeOf(o.cache, o.f)
+	ready, err := whole(o.d.Files, dir)
+	if err != nil {
 		return err
+	}
+	if ready {
+		if nodes, err := treeIn(o.d.Files, dir); err == nil && TreeDigest(nodes) == o.f.Tree {
+			return nil
+		}
+		if err := scrap(o.d.Files, dir); err != nil {
+			return err
+		}
 	}
 	body, err := o.d.Downloads.Get(ctx, o.f.URL, fileLimit)
 	if err != nil {
@@ -172,9 +225,17 @@ func (o fetch) Apply(ctx context.Context) error {
 	if got := digestOf(body); got != o.f.Digest {
 		return fmt.Errorf("the file downloaded from %s has the digest %s, and kit.lock names %s", o.f.URL, got, o.f.Digest)
 	}
-	for _, name := range missing {
+	file := path.Base(o.f.URL)
+	nodes, bodies, err := Unpack(file, o.format, body)
+	if err != nil {
+		return err
+	}
+	if got := TreeDigest(nodes); got != o.f.Tree {
+		return fmt.Errorf("the tree of %s has the digest %s, and kit.lock names %s", o.f.URL, got, o.f.Tree)
+	}
+	for _, name := range slices.Sorted(maps.Keys(o.f.Programs)) {
 		p := o.f.Programs[name]
-		program, err := extract(path.Base(o.f.URL), body, p.Path)
+		program, err := programIn(file, nodes, bodies, p.Path)
 		if err != nil {
 			return err
 		}
@@ -182,12 +243,8 @@ func (o fetch) Apply(ctx context.Context) error {
 			return fmt.Errorf("%s in %s is not the program kit.lock names: its digest is %s, and kit.lock names %s",
 				p.Path, o.f.URL, got, p.Digest)
 		}
-		dir, _ := programOf(o.cache, name, p)
-		if err := fill(o.d.Files, o.d.Clock, dir, name, program); err != nil {
-			return err
-		}
 	}
-	return nil
+	return fill(o.d.Files, o.d.Clock, dir, o.f.URL, nodes, bodies)
 }
 
 // lockedFile gives the file a pin the lock holds locks for the desk's platform.
@@ -212,10 +269,11 @@ func runnable(r Repo) error {
 	return nil
 }
 
-// programNamed gives the program of that name that the lock holds for the desk's platform.
-func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
+// programNamed gives the program of that name that the lock holds for the desk's platform, and the file whose tree
+// holds it.
+func programNamed(d Desk, r Repo, name string) (LockedFile, LockedProgram, error) {
 	if err := runnable(r); err != nil {
-		return LockedProgram{}, err
+		return LockedFile{}, LockedProgram{}, err
 	}
 	platform := sources.Platform(d.Machine.Platform())
 	for _, key := range slices.Sorted(maps.Keys(r.Lock.Pins)) {
@@ -228,10 +286,10 @@ func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
 			if err == nil && !ok {
 				err = fmt.Errorf("kit.lock holds no program %s of %s for %s", name, key, platform)
 			}
-			return p, err
+			return f, p, err
 		}
 	}
-	return LockedProgram{}, fmt.Errorf("kit.lock at %s holds no program %s", r.Root, name)
+	return LockedFile{}, LockedProgram{}, fmt.Errorf("kit.lock at %s holds no program %s", r.Root, name)
 }
 
 // Fetch plans to fetch every program the lock holds for this platform into the cache; to place a copy of kit at
@@ -268,7 +326,8 @@ func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 		if err != nil {
 			return plan.Plan{}, err
 		}
-		ops = append(ops, fetch{d, key, f, cache})
+		format := r.Lock.Pins[key].Entry.Files[sources.Platform(d.Machine.Platform())].Format
+		ops = append(ops, fetch{d, key, f, format, cache})
 		for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
 			programs[name] = true
 			ops = append(ops, plan.Place(d.Files, d.Git, r.Root, "bin/"+name, nil, "../kit"))
@@ -289,7 +348,7 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	if err := Allowed(ctx, d, r); err != nil {
 		return "", err
 	}
-	p, err := programNamed(d, r, name)
+	f, p, err := programNamed(d, r, name)
 	if err != nil {
 		return "", err
 	}
@@ -297,7 +356,7 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, program := programOf(cache, name, p)
+	program := programOf(cache, f, p)
 	// The stamps are kept with what the person trusts, and not in the cache, which is restored in CI or shared at
 	// times: a stamp is the machine's own, of a file in its place.
 	state, err := d.Machine.State()
@@ -328,7 +387,7 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	}
 	if got := digestOf(body); got != p.Digest {
 		return "", fmt.Errorf("%s is not the program kit.lock names: its digest is %s, and kit.lock names %s. "+
-			"Something changed the cache: remove %s, and kit fetches it again", program, got, p.Digest, dir)
+			"Something changed the cache: kit tools fetch makes it again", program, got, p.Digest)
 	}
 	// The stamp was taken before the program was read, so a change since then makes it another stamp. A stamp that
 	// is new is not kept, since a coarse clock can stamp two changes within one tick alike. And kit keeps a stamp
@@ -349,6 +408,35 @@ func stamped(program string, s ports.Stamp) string { return program + "\n" + s.O
 // Path gives the path of a program in the cache, by its name, fetched and checked.
 func Path(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	return checked(ctx, d, r, name)
+}
+
+// Where gives the folder of the cache that holds the tree of a pin's file for this platform, by the pin's key or by a
+// program it puts on the PATH: fetched where it is not yet, and made again where it is not the tree kit.lock names.
+// It stays where it is for as long as the lock does not change.
+func Where(ctx context.Context, d Desk, r Repo, tool string) (string, error) {
+	if err := Allowed(ctx, d, r); err != nil {
+		return "", err
+	}
+	if err := runnable(r); err != nil {
+		return "", err
+	}
+	pin, err := Named(r, tool)
+	if err != nil {
+		return "", err
+	}
+	f, err := lockedFile(d, r, pin.Key())
+	if err != nil {
+		return "", err
+	}
+	cache, err := d.Machine.Cache()
+	if err != nil {
+		return "", err
+	}
+	p, err := Fetch(ctx, d, r)
+	if err == nil {
+		err = plan.Hydrate(ctx, p).Err
+	}
+	return treeOf(cache, f), err
 }
 
 // RunTool is kit started by a tool's name, through a link in .kit/bin: it holds the program to the lock, and runs it
@@ -378,7 +466,7 @@ func RunTool(ctx context.Context, d Desk, argv0 string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := programNamed(d, r, path.Base(argv0)); err != nil {
+	if _, _, err := programNamed(d, r, path.Base(argv0)); err != nil {
 		return err
 	}
 	if r.Common, err = d.Git.Common(root); err != nil {
@@ -546,8 +634,7 @@ func fetchedHere(d Desk, r Repo, cache, key string) string {
 		return strings.Replace(err.Error(), "of "+key+" ", "of it ", 1)
 	}
 	for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
-		_, program := programOf(cache, name, f.Programs[name])
-		body, err := d.Files.Read(program)
+		body, err := d.Files.Read(programOf(cache, f, f.Programs[name]))
 		switch {
 		case err != nil:
 			return "not fetched here"
@@ -555,5 +642,5 @@ func fetchedHere(d Desk, r Repo, cache, key string) string {
 			return "fetched here, and not what kit.lock names"
 		}
 	}
-	return "fetched here, and checked"
+	return "fetched here, and its programs checked"
 }
