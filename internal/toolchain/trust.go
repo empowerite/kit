@@ -52,10 +52,12 @@ type Covered struct {
 	Tools map[string]Seen   `json:"tools"`
 }
 
-// Seen is a tool as a trust saw it: its version, and the addresses of its files.
+// Seen is a tool as a trust saw it: its version, the addresses of its files, and the names of the programs it puts on
+// the PATH, on any platform.
 type Seen struct {
-	Version string   `json:"version"`
-	URLs    []string `json:"urls"`
+	Version  string   `json:"version"`
+	URLs     []string `json:"urls"`
+	Programs []string `json:"programs"`
 }
 
 // cover reads what a clone's trust covers, as the repository holds it now. Of kit.yml, it is the sources and the pins,
@@ -83,12 +85,16 @@ func cover(d Desk, r Repo) (Covered, error) {
 	}
 	for key, l := range r.Lock.Pins {
 		var urls []string
+		programs := map[string]bool{}
 		for _, p := range sources.Platforms {
 			if f, ok := l.Files[p]; ok {
 				urls = append(urls, f.URL)
+				for name := range f.Programs {
+					programs[name] = true
+				}
 			}
 		}
-		c.Tools[key] = Seen{l.Version, urls}
+		c.Tools[key] = Seen{l.Version, urls, slices.Sorted(maps.Keys(programs))}
 	}
 	return c, nil
 }
@@ -153,17 +159,21 @@ func Allowed(ctx context.Context, d Desk, r Repo) error {
 	return fmt.Errorf("kit runs nothing in this clone until you trust it: kit trust shows what it would run, and asks you")
 }
 
-// Changes says what changed between what was trusted and what the clone holds now: which tool, which version, and
-// which addresses, and which files.
+// Changes says what changed between what was trusted and what the clone holds now: which tool, which version, which
+// programs, and which addresses, and which files.
 func Changes(before, after Covered) []string {
 	var said []string
 	for _, name := range slices.Sorted(maps.Keys(after.Tools)) {
 		now, was := after.Tools[name], before.Tools[name]
+		runs := ""
+		if len(now.Programs) > 0 {
+			runs = ", and runs " + strings.Join(now.Programs, " and ")
+		}
 		switch {
 		case was.Version == "":
-			said = append(said, fmt.Sprintf("%s %s is new, from:", name, now.Version))
-		case was.Version != now.Version || !slices.Equal(was.URLs, now.URLs):
-			said = append(said, fmt.Sprintf("%s %s, which was %s, from:", name, now.Version, was.Version))
+			said = append(said, fmt.Sprintf("%s %s is new%s, from:", name, now.Version, runs))
+		case was.Version != now.Version || !slices.Equal(was.URLs, now.URLs) || !slices.Equal(was.Programs, now.Programs):
+			said = append(said, fmt.Sprintf("%s %s, which was %s%s, from:", name, now.Version, was.Version, runs))
 		default:
 			continue
 		}

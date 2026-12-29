@@ -589,3 +589,17 @@ func TestANewStampIsNotKeptNorOneKitCannotWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestNothingRunsOrFetchesAProgramTwoPinsName(t *testing.T) {
+	d := pinned(t)
+	lock := open(t, d).Lock
+	lock.Pins["kit:other"] = lock.Pins["kit:shellcheck"]
+	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
+	want := "the program shellcheck is both kit:other's and kit:shellcheck's"
+	if _, err := Fetch(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Fetch gave %v; want %q", err, want)
+	}
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Path gave %v; want %q", err, want)
+	}
+}

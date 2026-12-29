@@ -11,6 +11,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/empowerite/kit/internal/data"
 	"github.com/empowerite/kit/internal/sources"
@@ -118,11 +119,16 @@ func CheckLock(ctx context.Context, open map[string]sources.Source, pins []sourc
 			relock("kit.lock holds no "+pin.Key(), "kit.yml pins it, and no digest says which bytes to run")
 			continue
 		}
-		if l.Pin != pin.String() {
+		switch {
+		case l.Pin != pin.String():
 			relock(fmt.Sprintf("kit.lock holds %s, and kit.yml pins %s", l.Pin, pin), "a desk and CI would not agree on the version to run")
 			continue
+		case l.Version != pin.Version:
+			relock(fmt.Sprintf("kit.lock holds %s at %s, and kit.yml pins %s", l.Pin, l.Version, pin),
+				"the lock would fetch a version that no pin names")
+			continue
 		}
-		entry, err := src.Entry(ctx, pin.ID, l.Version)
+		entry, err := src.Entry(ctx, pin.ID, pin.Version)
 		if err != nil {
 			return nil, err
 		}
@@ -138,7 +144,43 @@ func CheckLock(ctx context.Context, open map[string]sources.Source, pins []sourc
 			relock("kit.lock holds "+key+", which kit.yml does not pin", "the lock says more than the pins do")
 		}
 	}
+	for _, clash := range clashes(lock) {
+		found = append(found, Finding{"kit.yml", clash, "kit links each program in .kit/bin by its name, so one name is one pin's",
+			"pin one of them"})
+	}
 	return found, nil
+}
+
+// clashes says each program's name that more than one pin of a lock holds, on any platform.
+func clashes(lock Lock) []string {
+	holders := map[string][]string{}
+	for _, key := range slices.Sorted(maps.Keys(lock.Pins)) {
+		names := map[string]bool{}
+		for _, f := range lock.Pins[key].Files {
+			for name := range f.Programs {
+				names[name] = true
+			}
+		}
+		for name := range names {
+			holders[name] = append(holders[name], key)
+		}
+	}
+	var said []string
+	for _, name := range slices.Sorted(maps.Keys(holders)) {
+		if keys := holders[name]; len(keys) > 1 {
+			said = append(said, fmt.Sprintf("the program %s is both %s's", name, strings.Join(keys, "'s and ")))
+		}
+	}
+	return said
+}
+
+// oneEach refuses a lock in which two pins hold a program of one name: kit links each program in .kit/bin by its
+// name, so the one it ran would be whichever it took first.
+func oneEach(lock Lock) error {
+	if said := clashes(lock); len(said) > 0 {
+		return fmt.Errorf("%s: kit links each program in .kit/bin by its name, so one name is one pin's", said[0])
+	}
+	return nil
 }
 
 // checkFiles holds each platform's file of a lock to its entry: the file the entry names, by its address, and each

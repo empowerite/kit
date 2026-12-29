@@ -52,10 +52,11 @@ func Resolve(ctx context.Context, releases ports.Releases, downloads ports.Downl
 		}
 		file := path.Base(f.URL)
 		var asset ports.Asset
+		var assets map[string]ports.Asset
 		if r := f.Release; r != nil {
 			at := sources.Asset{Repo: r.Repo, Tag: r.Tag}
-			assets, ok := seen[at]
-			if !ok {
+			var ok bool
+			if assets, ok = seen[at]; !ok {
 				var err error
 				if assets, err = releases.Assets(ctx, r.Repo, r.Tag); err != nil {
 					return Locked{}, fmt.Errorf("%s: %v", pin, err)
@@ -82,6 +83,12 @@ func Resolve(ctx context.Context, releases ports.Releases, downloads ports.Downl
 			confirmed = append(confirmed, "github")
 		}
 		if f.Checksums != "" {
+			if r := f.Release; r != nil {
+				name := path.Base(f.Checksums)
+				if sums, ok := assets[name]; !ok || !released(f.Checksums, r.Repo, r.Tag, name) || sums.URL != f.Checksums {
+					return refuse("the file of checksums %s is no file of %s %s", f.Checksums, r.Repo, r.Tag)
+				}
+			}
 			published, err := publishedSum(ctx, downloads, f.Checksums, file)
 			switch {
 			case err != nil:

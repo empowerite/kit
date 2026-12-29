@@ -31,7 +31,7 @@
         },
         "version": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]*$"
         },
         "source": {
           "type": "object",

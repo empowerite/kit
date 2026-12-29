@@ -203,6 +203,9 @@ func Add(ctx context.Context, d Desk, r Repo, text string, unconfirmed bool) (pl
 	}
 	lock := Lock{Version: lockVersion, Pins: maps.Clone(r.Lock.Pins)}
 	lock.Pins[pin.Key()] = l
+	if err := oneEach(lock); err != nil {
+		return plan.Plan{}, Locked{}, err
+	}
 	ops, err := r.writes(d, yml, []string{"pins " + pin.String()}, lock)
 	return plan.Plan{Act: "tools add " + pin.String(), Operations: ops}, l, err
 }
@@ -233,6 +236,9 @@ func Relock(ctx context.Context, d Desk, r Repo, unconfirmed bool) (plan.Plan, e
 			return plan.Plan{}, err
 		}
 		lock.Pins[pin.Key()] = l
+	}
+	if err := oneEach(lock); err != nil {
+		return plan.Plan{}, err
 	}
 	yml, detail := r.KitYML, []string(nil)
 	if r.Rewritten != "" {

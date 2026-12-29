@@ -143,7 +143,7 @@ func TestTrustShowsWhatItCoversAndRecordsIt(t *testing.T) {
 	d.Processes.(*fake.Processes).Prints = map[string]string{"status --json": `{"state": {"foundRC": {"allowed": 1}}}`}
 	d.Files.Write("/r/.envrc", []byte("eval \"$(kit env --shell=direnv)\"\n"), 0o644)
 	code, out, err := runTools(t, d, "trust")
-	for _, want := range []string{"What changed since you last trusted this clone:", "  kit:shellcheck 0.11.0 is new, from:",
+	for _, want := range []string{"What changed since you last trusted this clone:", "  kit:shellcheck 0.11.0 is new, and runs shellcheck, from:",
 		"direnv has not allowed this .envrc: kit trust covers it", "  trust   trust what this clone holds: .envrc, kit.lock, kit.yml",
 		"  done      direnv  direnv allow /r/.envrc"} {
 		if !strings.Contains(out, want) {

@@ -205,6 +205,9 @@ func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
 	if r.Lock.Version == 1 {
 		return LockedProgram{}, fmt.Errorf("kit.lock at %s is of its first shape, keyed by tools' names: kit tools lock makes it again", r.Root)
 	}
+	if err := oneEach(r.Lock); err != nil {
+		return LockedProgram{}, fmt.Errorf("kit.lock at %s: %w", r.Root, err)
+	}
 	for _, key := range slices.Sorted(maps.Keys(r.Lock.Pins)) {
 		for _, f := range r.Lock.Pins[key].Files {
 			if _, ok := f.Programs[name]; !ok {
@@ -224,6 +227,9 @@ func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
 func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 	if err := Allowed(ctx, d, r); err != nil {
 		return plan.Plan{}, err
+	}
+	if err := oneEach(r.Lock); err != nil {
+		return plan.Plan{}, fmt.Errorf("kit.lock at %s: %w", r.Root, err)
 	}
 	cache, err := d.Machine.Cache()
 	if err != nil {

@@ -268,3 +268,26 @@ func TestAddPinsFromAGithubSourceItsSettingsHold(t *testing.T) {
 		t.Errorf("Open of a github source with no entries gave %v", err)
 	}
 }
+
+func TestAddAndLockRefuseTwoPinsOfOneProgram(t *testing.T) {
+	d := desk(t)
+	d.Files.Write("/r/kit.yml", []byte(kitSource+"  mine:\n    kind: github\n    entries:\n      koalaman/shellcheck:\n"+
+		"        tag: v{version}\n        program: shellcheck-v{version}/shellcheck\n        files:\n"+
+		"          darwin/arm64: shellcheck-v{version}.darwin.aarch64.tar.gz\n          darwin/amd64: shellcheck-v{version}.darwin.x86_64.tar.gz\n"+
+		"          linux/arm64: shellcheck-v{version}.linux.aarch64.tar.gz\n          linux/amd64: shellcheck-v{version}.linux.x86_64.tar.gz\n"+
+		"tools:\n  - kit:shellcheck@0.11.0\n"), 0o644)
+	p, _, err := Add(ctx, d, open(t, d), "kit:shellcheck@0.11.0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, d, p)
+	want := "the program shellcheck is both kit:shellcheck's and mine:koalaman/shellcheck's"
+	if _, _, err := Add(ctx, d, open(t, d), "mine:koalaman/shellcheck@0.11.0", false); err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("Add gave %v; want %q", err, want)
+	}
+	text, _ := d.Files.Read("/r/kit.yml")
+	d.Files.Write("/r/kit.yml", append(text, "  - mine:koalaman/shellcheck@0.11.0\n"...), 0o644)
+	if _, err := Relock(ctx, d, open(t, d), false); err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("Relock gave %v; want %q", err, want)
+	}
+}

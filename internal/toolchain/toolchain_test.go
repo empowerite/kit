@@ -474,6 +474,12 @@ func TestResolveTakesAFileOfChecksumsTheReleaseShares(t *testing.T) {
 		"        program: p\n        checksums: checksums.txt\n")}, "kit", &struct{}{}); err != nil {
 		t.Errorf("kit.yml with a file of checksums the release shares gave %v", err)
 	}
+	if err := data.Decode(data.Source{Name: "kit.yml", Text: []byte("sources:\n  mine:\n    kind: github\n    entries:\n" +
+		"      o/r:\n        tag: v{version}\n" +
+		"        files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n" +
+		"        program: p\n        checksums: ../../other/r/x.txt\n")}, "kit", &struct{}{}); err == nil {
+		t.Error("kit.yml took a file of checksums named by a path, which could lead out of the release")
+	}
 }
 
 func TestResolveRefusesMoreThanKitTakes(t *testing.T) {
@@ -561,5 +567,21 @@ func TestArchiveTakesAProgramThatIsAFileAlone(t *testing.T) {
 	if _, err := extract("a.tar.gz", tgz(t, map[string]string{"d/p": "four"}), "d/p"); err == nil ||
 		!strings.Contains(err.Error(), "more than 3 bytes") {
 		t.Errorf("extract of a program past the limit gave %v", err)
+	}
+}
+
+func TestResolveTakesAFileOfChecksumsOnlyFromTheRelease(t *testing.T) {
+	// A file of checksums confirms a download only where the release holds it, as the file it confirms is: one from
+	// anywhere else confirms whatever its maker likes.
+	f := newForge()
+	p := pinOf(t, "kit:lychee@0.24.2")
+	e := lychee(t, f, false).At(p.Version)
+	file := e.Files["linux/amd64"]
+	f.files["https://example.com/sums.sha256"] = f.files[file.Checksums]
+	file.Checksums = "https://example.com/sums.sha256"
+	e.Files["linux/amd64"] = file
+	_, err := Resolve(ctx, f, f, p, sources.Read{Kind: "kit"}, e, false)
+	if err == nil || !strings.Contains(err.Error(), "for linux/amd64: the file of checksums https://example.com/sums.sha256 is no file of lycheeverse/lychee lychee-v0.24.2") {
+		t.Errorf("Resolve gave %v; want the file of checksums refused", err)
 	}
 }

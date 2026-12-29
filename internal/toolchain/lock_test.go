@@ -93,6 +93,9 @@ func TestReadLockSaysTheLineOfWhatIsWrong(t *testing.T) {
 		}
 	}
 	lock, _ := locked(t)
+	if _, err := ReadLock([]byte(strings.Replace(string(lock.JSON()), `"version": "0.11.0"`, `"version": "../0.11.0"`, 1))); err == nil {
+		t.Error("ReadLock took a version that is no version")
+	}
 	text := strings.Replace(string(lock.JSON()), `"shellcheck": {`, `"../../.git/hooks/pre-commit": {`, 1)
 	if _, err := ReadLock([]byte(text)); err == nil {
 		t.Error("ReadLock took a program whose name leaves .kit/bin")
@@ -202,4 +205,28 @@ func (broken) Versions(context.Context, string) ([]string, error) {
 }
 func (broken) Entry(context.Context, string, string) (sources.Entry, error) {
 	return sources.Entry{}, errors.New("the source is away")
+}
+
+func TestCheckLockHoldsTheLockedVersionToThePin(t *testing.T) {
+	// The version a lock fetches is its own field, beside the pin it was made from: the two must agree, or the lock
+	// names one version and fetches another.
+	lock, open := locked(t)
+	l := lock.Pins["kit:shellcheck"]
+	l.Version = "0.10.0"
+	lock.Pins["kit:shellcheck"] = l
+	finds(t, checkPins(t, open, lock, "kit:shellcheck@0.11.0"),
+		"kit.lock holds kit:shellcheck@0.11.0 at 0.10.0, and kit.yml pins kit:shellcheck@0.11.0")
+}
+
+func TestCheckLockFindsTwoPinsOfOneProgram(t *testing.T) {
+	// kit links each program in .kit/bin by its name, so two pins whose programs share a name would run whichever
+	// one kit took first.
+	lock, open := locked(t)
+	lock.Pins["kit:other"] = lock.Pins["kit:shellcheck"]
+	finds(t, checkPins(t, open, lock, "kit:shellcheck@0.11.0"),
+		"kit.lock holds kit:other, which kit.yml does not pin", "the program shellcheck is both kit:other's and kit:shellcheck's")
+	if err := oneEach(lock); err == nil || err.Error() != "the program shellcheck is both kit:other's and kit:shellcheck's: "+
+		"kit links each program in .kit/bin by its name, so one name is one pin's" {
+		t.Errorf("oneEach gave %v", err)
+	}
 }
