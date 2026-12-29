@@ -476,7 +476,7 @@ func TestExecRunsTheCommandWithThePinnedToolsFirstOnThePath(t *testing.T) {
 	}
 }
 
-func TestToolsListsEachToolWhereItIsPinned(t *testing.T) {
+func TestToolsListsEachPinWithItsSource(t *testing.T) {
 	d := pinned(t)
 	d.Files.Write("/r/go.mod", []byte("module x\n\ngo 1.27\n\ntoolchain go1.27.4\n"), 0o644)
 	got, err := Tools(d, open(t, d))
