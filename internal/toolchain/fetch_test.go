@@ -394,6 +394,65 @@ func TestFetchLaysOutALinkOfTheTree(t *testing.T) {
 	hydrate(t, d)
 }
 
+// lossy is a machine's files that keep nothing written to one path, as a file system that takes two names for one
+// keeps one file of the two.
+type lossy struct {
+	*fake.Files
+	at string
+}
+
+func (l lossy) Write(name string, data []byte, perm fs.FileMode) error {
+	if strings.HasSuffix(name, l.at) {
+		return nil
+	}
+	return l.Files.Write(name, data, perm)
+}
+
+func TestFetchRefusesATreeTheCacheDoesNotHoldAsItWasLaidOut(t *testing.T) {
+	d := pinned(t)
+	files := d.Files.(*fake.Files)
+	d.Files = lossy{files, "/README.txt"}
+	p, _ := Fetch(ctx, d, open(t, d))
+	f := open(t, d).Lock.Pins["kit:shellcheck"].Files["linux/amd64"]
+	if r := plan.Hydrate(ctx, p); r.Err == nil || !strings.HasPrefix(r.Err.Error(), "kit laid out the tree of "+f.URL+
+		" in the cache, and the cache holds another: its digest is sha256:") {
+		t.Errorf("hydrating a fetch whose tree the cache does not keep gave %v", r.Err)
+	}
+	for _, p := range files.Paths() {
+		if strings.HasPrefix(p, "/cache/kit/trees/") {
+			t.Errorf("a fetch whose tree the cache does not keep left %s", p)
+		}
+	}
+}
+
+func TestFetchLaysOutEachFileBeforeAnyLink(t *testing.T) {
+	// A file is never written where a link of the same tree already is, so no file goes through a link.
+	d := pinned(t)
+	var order []string
+	files := d.Files.(*fake.Files)
+	d.Files = recording{files, &order}
+	nodes := []Node{{Path: "a", Mode: fs.ModeSymlink, Link: "z"}, {Path: "z", Mode: 0o444, Digest: digestOf(nil)}}
+	if err := lay(d.Files, "/t", nodes, map[string][]byte{"z": nil}); err != nil || strings.Join(order, " ") != "write /t/z link /t/a" {
+		t.Errorf("lay gave %v, and did %q; want the file written before the link", err, order)
+	}
+}
+
+// recording is a machine's files that note each write and link, in order.
+type recording struct {
+	*fake.Files
+	order *[]string
+}
+
+func (r recording) Write(name string, data []byte, perm fs.FileMode) error {
+	*r.order = append(*r.order, "write "+name)
+	return r.Files.Write(name, data, perm)
+}
+
+func (r recording) Link(target, name string) error {
+	*r.order = append(*r.order, "link "+name)
+	return r.Files.Link(target, name)
+}
+
 // piped is a machine's files where what is at one path is a named pipe, which kit reads nothing of.
 type piped struct {
 	*fake.Files

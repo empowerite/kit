@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/ulikunitz/xz"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // The most kit takes, in bytes: a file of a release, a file inside one, all the files of its tree together, and a
@@ -215,21 +217,36 @@ func (t *unpacked) zip(body []byte) error {
 	return nil
 }
 
-// whole holds the tree as kit lays it out: something in it, each path once, none that goes through a file or a link,
-// as the system would write through them, and each link leading to a place inside the tree, as the system follows
-// it.
+// folded gives the name a file system that tells neither case nor two spellings of one letter in Unicode apart, as
+// macOS's, takes a path for.
+func folded(p string) string { return norm.NFC.String(cases.Fold().String(norm.NFC.String(p))) }
+
+// index gives a tree's nodes by their folded paths.
+func index(nodes []Node) map[string]Node {
+	byFold := map[string]Node{}
+	for _, n := range nodes {
+		byFold[folded(n.Path)] = n
+	}
+	return byFold
+}
+
+// whole holds the tree as kit lays it out, on a file system that tells case apart and on one that does not alike:
+// something in it, each path once, no two that are one where case is not told apart, none that goes through a file
+// or a link, as the system would write through them, and each link leading to a place inside the tree, as the
+// system follows it.
 func (t *unpacked) whole() error {
 	slices.SortStableFunc(t.nodes, func(a, b Node) int { return strings.Compare(a.Path, b.Path) })
-	byPath := map[string]Node{}
+	byPath := map[string]bool{}
 	for _, n := range t.nodes {
-		if _, ok := byPath[n.Path]; ok {
+		if byPath[n.Path] {
 			return t.refuse("holds %s twice", n.Path)
 		}
-		byPath[n.Path] = n
+		byPath[n.Path] = true
 	}
+	byFold := index(t.nodes)
 	for _, n := range t.nodes {
 		for dir := path.Dir(n.Path); dir != "."; dir = path.Dir(dir) {
-			if above, ok := byPath[dir]; ok {
+			if above, ok := byFold[folded(dir)]; ok {
 				what := "a file"
 				if above.Mode&fs.ModeSymlink != 0 {
 					what = "a link"
@@ -238,11 +255,21 @@ func (t *unpacked) whole() error {
 			}
 		}
 	}
+	spelt := map[string]string{}
+	for _, n := range t.nodes {
+		for p := n.Path; p != "."; p = path.Dir(p) {
+			key := folded(p)
+			if was, ok := spelt[key]; ok && was != p {
+				return t.refuse("holds %s and %s, one name where case is not told apart", was, p)
+			}
+			spelt[key] = p
+		}
+	}
 	for _, n := range t.nodes {
 		if n.Mode&fs.ModeSymlink == 0 {
 			continue
 		}
-		if _, err := follow(byPath, n.Path); err != nil {
+		if _, err := follow(byFold, n.Path); err != nil {
 			return t.refuse("holds %s, a link to %s, which %v", n.Path, n.Link, err)
 		}
 	}
@@ -254,7 +281,9 @@ func (t *unpacked) whole() error {
 
 // follow gives where a path of a tree leads once each link along it is followed, the last one too, as the system
 // follows them: a link to a folder leads below that folder, and .. after it leads above that folder, not above the
-// link. It refuses a path that leads out of the tree, or through more links than kit follows.
+// link. The tree is by folded path, so that a link is found as a file system that does not tell case apart finds
+// it; one named in another case is refused, as the two kinds of file system would follow it apart. It refuses a
+// path that leads out of the tree, or through more links than kit follows.
 func follow(tree map[string]Node, p string) (string, error) {
 	var at []string
 	rest := strings.Split(p, "/")
@@ -273,9 +302,12 @@ func follow(tree map[string]Node, p string) (string, error) {
 			continue
 		}
 		at = append(at, part)
-		n, ok := tree[strings.Join(at, "/")]
+		n, ok := tree[folded(strings.Join(at, "/"))]
 		if !ok || n.Mode&fs.ModeSymlink == 0 {
 			continue
+		}
+		if spelt := strings.Join(at, "/"); n.Path != spelt {
+			return "", fmt.Errorf("names %s as %s, where case is not told apart", n.Path, spelt)
 		}
 		if hops++; hops > links {
 			return "", fmt.Errorf("leads through more than %d links", links)
@@ -292,11 +324,7 @@ func follow(tree map[string]Node, p string) (string, error) {
 // programIn gives the bytes of a program at a path of a tree, once the links that lead to it are followed: it is a
 // file of the tree, and not a folder.
 func programIn(name string, nodes []Node, files map[string][]byte, at string) ([]byte, error) {
-	byPath := map[string]Node{}
-	for _, n := range nodes {
-		byPath[n.Path] = n
-	}
-	p, err := follow(byPath, at)
+	p, err := follow(index(nodes), at)
 	if err != nil {
 		return nil, fmt.Errorf("%s holds no program at %s, which %v", name, at, err)
 	}

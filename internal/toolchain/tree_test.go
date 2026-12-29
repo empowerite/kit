@@ -199,6 +199,35 @@ func TestUnpackRefusesALinkThatLeavesTheTree(t *testing.T) {
 	}
 }
 
+func TestUnpackRefusesNamesAFileSystemTakesForOne(t *testing.T) {
+	// macOS's file system does not tell case apart, nor two spellings of one letter in Unicode: B is the folder b
+	// there, so a link to B/.. leads above the tree where b is a link to the tree's top.
+	for _, c := range []struct {
+		entries []packed
+		said    string
+	}{
+		{[]packed{{name: "b", link: "."}, {name: "s", link: "B/.."}}, "a.tgz holds s, a link to B/.., which names b as B, where case is not told apart"},
+		{[]packed{{name: "b", link: "."}, {name: "s", link: "B/B/../.."}}, "a.tgz holds s, a link to B/B/../.., which names b as B, where case is not told apart"},
+		{[]packed{{name: "s", link: "x"}, {name: "S/t", link: "y"}}, "a.tgz holds S/t, whose path goes through S, a link"},
+		{[]packed{{name: "A", mode: 0o644, body: "x"}, {name: "a", mode: 0o644, body: "y"}},
+			"a.tgz holds A and a, one name where case is not told apart"},
+		{[]packed{{name: "D/x", mode: 0o644, body: "x"}, {name: "d/y", mode: 0o644, body: "y"}},
+			"a.tgz holds D and d, one name where case is not told apart"},
+		{[]packed{{name: "caf\u00e9", mode: 0o644, body: "x"}, {name: "cafe\u0301", mode: 0o644, body: "y"}},
+			"a.tgz holds cafe\u0301 and caf\u00e9, one name where case is not told apart"},
+	} {
+		if _, _, err := Unpack("a.tgz", "tgz", pack(t, "tgz", c.entries...)); err == nil || err.Error() != c.said {
+			t.Errorf("Unpack of %v gave %v; want %q", c.entries, err, c.said)
+		}
+	}
+	// A tree that tells nothing apart by case alone is taken, a link to a file spelt in another case too, as no
+	// system goes through a file.
+	if _, _, err := Unpack("a.tgz", "tgz", pack(t, "tgz", packed{name: "Bin/p", mode: 0o755, body: "p"},
+		packed{name: "lib", link: "BIN/p"}, packed{name: "README", mode: 0o644, body: "r"}, packed{name: "readme.d/x", link: "../README"})); err != nil {
+		t.Errorf("Unpack of a tree that tells nothing apart by case alone gave %v", err)
+	}
+}
+
 func TestUnpackKeepsALinkInsideTheTree(t *testing.T) {
 	node := []packed{
 		{name: "node-v24/bin/node", mode: 0o755, body: "node"},

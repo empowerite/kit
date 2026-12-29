@@ -53,15 +53,24 @@ func whole(files ports.Files, dir string) (bool, error) {
 const stale = time.Hour
 
 // fill makes a tree's folder of the cache, which is not there yet. It lays the tree out in a part named for this
-// fetch alone, so that two fetches of one tool at once never write into one part, makes it read-only, and names the
-// folder for its digest only once the tree is whole. Where another fetch named the folder first, that folder is
+// fetch alone, so that two fetches of one tool at once never write into one part, makes it read-only, holds what the
+// part holds to the tree's digest, as a file system that takes two names for one could keep another tree, and names
+// the folder for its digest only once the tree is whole. Where another fetch named the folder first, that folder is
 // kept, and this part goes.
-func fill(files ports.Files, clock ports.Clock, dir string, nodes []Node, bodies map[string][]byte) error {
+func fill(files ports.Files, clock ports.Clock, dir, url string, nodes []Node, bodies map[string][]byte) error {
 	if err := sweep(files, clock, path.Dir(dir)); err != nil {
 		return err
 	}
 	part := dir + ".part-" + rand.Text()
 	err := lay(files, part, nodes, bodies)
+	if err == nil {
+		var laid []Node
+		laid, err = treeIn(files, part)
+		if got, want := TreeDigest(laid), TreeDigest(nodes); err == nil && got != want {
+			err = fmt.Errorf("kit laid out the tree of %s in the cache, and the cache holds another: its digest is %s, "+
+				"and kit.lock names %s", url, got, want)
+		}
+	}
 	if err == nil {
 		err = files.Rename(part, dir)
 	}
@@ -74,11 +83,15 @@ func fill(files ports.Files, clock ports.Clock, dir string, nodes []Node, bodies
 	return scrap(files, part)
 }
 
-// lay writes a tree into a folder: each file, read-only, with its mode, and each link; then each folder, read-only,
-// those deepest first, so that a folder takes what it holds before it takes nothing more.
+// lay writes a tree into a folder: each file, read-only, with its mode, and then each link, so that no file is
+// written through a link; then each folder, read-only, those deepest first, so that a folder takes what it holds
+// before it takes nothing more.
 func lay(files ports.Files, at string, nodes []Node, bodies map[string][]byte) error {
 	folders := map[string]bool{at: true}
-	for _, n := range nodes {
+	linksLast := slices.SortedStableFunc(slices.Values(nodes), func(a, b Node) int {
+		return cmp.Compare(a.Mode&fs.ModeSymlink, b.Mode&fs.ModeSymlink)
+	})
+	for _, n := range linksLast {
 		p := at + "/" + n.Path
 		for dir := path.Dir(p); dir != at; dir = path.Dir(dir) {
 			folders[dir] = true
@@ -230,7 +243,7 @@ func (o fetch) Apply(ctx context.Context) error {
 				p.Path, o.f.URL, got, p.Digest)
 		}
 	}
-	return fill(o.d.Files, o.d.Clock, dir, nodes, bodies)
+	return fill(o.d.Files, o.d.Clock, dir, o.f.URL, nodes, bodies)
 }
 
 // lockedFile gives the file a pin the lock holds locks for the desk's platform.
