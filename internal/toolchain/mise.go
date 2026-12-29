@@ -364,7 +364,7 @@ func checkMise(ctx context.Context, d Desk, r Repo) ([]Finding, error) {
 // pins and lock where kit is the tool manager. Where there is nothing to work from, it says so, and offers the two
 // fixes. A tool manager kit does not read is a finding, since kit cannot check it; where kit is the tool manager, it
 // is noted instead, and fails nothing, as the repository may use it for what kit does not pin.
-func CheckAll(ctx context.Context, d Desk, r Repo, list map[string]Entry) (found, noted []Finding, err error) {
+func CheckAll(ctx context.Context, d Desk, r Repo) (found, noted []Finding, err error) {
 	ms, err := Detect(d.Files, r.Root)
 	if err != nil {
 		return nil, nil, err
@@ -396,11 +396,16 @@ func CheckAll(ctx context.Context, d Desk, r Repo, list map[string]Entry) (found
 			"two tool managers can pin one tool two ways, and a desk and CI may take different ones",
 			"pin them in mise's own files, and take tools: out of kit.yml"})
 	case kit:
-		found = append(found, CheckLock(r.Pins, list, r.Lock)...)
+		more, err := CheckLock(ctx, r.Sources, r.Pins, r.Lock)
+		if err != nil {
+			return nil, nil, err
+		}
+		found = append(found, more...)
 	case len(ms) == 0:
 		found = append(found, Finding{".", "kit has nothing to work from: no kit.yml, and no tool manager",
 			"nothing pins the tools this repository's work runs with",
-			"adopt kit: kit tools add <tool> writes kit.yml and kit.lock; or, with a tool manager in place, set up its lock"})
+			"adopt kit: name a source in kit.yml, as sources: {kit: {kind: kit}}, and kit tools add kit:shellcheck pins a " +
+				"tool of it in kit.yml and kit.lock; or, with a tool manager in place, set up its lock"})
 	}
 	return found, noted, nil
 }
@@ -410,7 +415,7 @@ func throughMise(ctx context.Context, d Desk, r Repo, argv []string, said io.Wri
 	if err := Allowed(ctx, d, r); err != nil {
 		return err
 	}
-	found, _, err := CheckAll(ctx, d, r, nil)
+	found, _, err := CheckAll(ctx, d, r)
 	if err != nil {
 		return err
 	}

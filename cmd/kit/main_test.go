@@ -154,7 +154,7 @@ func TestKitStartedByAToolsNameRunsTheTool(t *testing.T) {
 		t.Errorf("main() as shellcheck exited %d; want 127", got)
 	}
 	var stderr bytes.Buffer
-	if code := tool("/nowhere/.kit/bin/shellcheck", nil, &stderr); code != 127 || !strings.HasPrefix(stderr.String(), "kit: shellcheck: kit.lock at /nowhere holds no shellcheck") {
+	if code := tool("/nowhere/.kit/bin/shellcheck", nil, &stderr); code != 127 || !strings.HasPrefix(stderr.String(), "kit: shellcheck: kit.lock at /nowhere holds no program shellcheck") {
 		t.Errorf("tool = %d, %q", code, stderr.String())
 	}
 }

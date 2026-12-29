@@ -14,6 +14,7 @@ import (
 	"github.com/empowerite/kit/internal/data"
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/ports"
+	"github.com/empowerite/kit/internal/sources"
 )
 
 // Desk is the machine kit runs on: where it runs, and the systems it reads and changes there.
@@ -32,14 +33,25 @@ type Desk struct {
 	Once bool
 }
 
-// Repo is a repository as kit reads it: its root, the clone's common directory, its kit.yml, and its kit.lock.
+// sources gives what the desk's sources read through.
+func (d Desk) sources() sources.Desk {
+	return sources.Desk{Releases: d.Releases, Downloads: d.Downloads, Processes: d.Processes, Files: d.Files}
+}
+
+// Repo is a repository as kit reads it: its root, the clone's common directory, its kit.yml, with the sources it
+// names, opened, and the tools it pins, and its kit.lock.
 type Repo struct {
 	Root, Common string
 	Below        string // the folder the desk is in, by its path from the root, or "" at the root
 	KitYML       string // its text, or "" where there is none
-	KitLock      []byte // its text, or nil where there is none
-	Pins         []Pin
-	Lock         Lock
+	// Rewritten is kit.yml's text in the shape it takes now, where kit.yml is of its first shape, and "" otherwise.
+	// The sources and the pins are read from it.
+	Rewritten string
+	KitLock   []byte // its text, or nil where there is none
+	Configs   []sources.Config
+	Pins      []sources.Pin
+	Sources   map[string]sources.Source
+	Lock      Lock
 }
 
 // read gives a file's bytes, or nil where there is no such file.
@@ -51,7 +63,9 @@ func read(files ports.Files, path string) ([]byte, error) {
 	return text, err
 }
 
-// Open finds the repository that holds the desk's directory, and reads its pins and its lock.
+// Open finds the repository that holds the desk's directory, and reads its sources, its pins, and its lock. Where
+// kit.yml is of its first shape, it reads them from kit.yml as kit tools lock writes it anew, and gives the
+// *sources.FirstShape that says so beside the repository.
 func Open(ctx context.Context, d Desk) (Repo, error) {
 	root, below, common, err := d.Git.Root(ctx, d.Dir)
 	if err != nil {
@@ -62,7 +76,8 @@ func Open(ctx context.Context, d Desk) (Repo, error) {
 	return r, err
 }
 
-// openAt reads the pins and the lock of the repository whose root is given. Its common directory is not read.
+// openAt reads the sources, the pins, and the lock of the repository whose root is given. Its common directory is
+// not read.
 func openAt(d Desk, root string) (Repo, error) {
 	r := Repo{Root: root}
 	yml, err := read(d.Files, r.Root+"/kit.yml")
@@ -70,33 +85,29 @@ func openAt(d Desk, root string) (Repo, error) {
 		return r, err
 	}
 	r.KitYML = string(yml)
-	if r.Pins, err = ReadPins(data.Source{Name: "kit.yml", Text: yml}); err != nil {
-		return r, err
-	}
-	if r.KitLock, err = read(d.Files, r.Root+"/kit.lock"); err != nil {
-		return r, err
-	}
-	r.Lock, err = ReadLock(r.KitLock)
-	return r, err
-}
-
-// pinOf gives the repository's pin of a tool, or a pin with no entry of its own where it pins none.
-func (r Repo) pinOf(name string) Pin {
-	for _, p := range r.Pins {
-		if p.Name == name {
-			return p
+	var shape error
+	r.Configs, r.Pins, err = sources.ReadConfigs(data.Source{Name: "kit.yml", Text: yml})
+	if first := (*sources.FirstShape)(nil); errors.As(err, &first) {
+		shape, r.Rewritten = err, first.Text
+		r.Configs, r.Pins, err = sources.ReadConfigs(data.Source{Name: "kit.yml, as kit tools lock would write it", Text: []byte(first.Text)})
+		if err != nil {
+			return r, fmt.Errorf("%v\n\nand cannot read back what it would write: %v", shape, err)
 		}
 	}
-	return Pin{Name: name}
-}
-
-// entryFor gives the entry a pin is fetched by, or the finding's words where no list holds one.
-func entryFor(pin Pin, list map[string]Entry) (Entry, error) {
-	if e := EntryOf(pin, list); e.GitHub != "" {
-		return e, nil
+	if err != nil {
+		return r, err
 	}
-	return Entry{}, fmt.Errorf("kit's list holds no %s: give its entry under tools: in kit.yml, "+
-		"in the shape kit data show tools gives", pin.Name)
+	r.Sources, err = sources.Open(r.Configs, d.sources())
+	if err == nil {
+		r.KitLock, err = read(d.Files, r.Root+"/kit.lock")
+	}
+	if err != nil {
+		return r, err
+	}
+	if r.Lock, err = ReadLock(r.KitLock); err != nil {
+		return r, err
+	}
+	return r, shape
 }
 
 // region is kit's line in an .envrc: it has direnv put the pinned tools on the PATH. Its markers let kit find it,
@@ -114,9 +125,9 @@ func (r Repo) writes(d Desk, yml string, pinned []string, lock Lock) ([]plan.Ope
 	}
 	if text := lock.JSON(); !bytes.Equal(text, r.KitLock) {
 		var detail []string
-		for _, name := range slices.Sorted(maps.Keys(lock.Tools)) {
-			if l := lock.Tools[name]; !reflect.DeepEqual(l, r.Lock.Tools[name]) {
-				detail = append(detail, said(name, l)...)
+		for _, key := range slices.Sorted(maps.Keys(lock.Pins)) {
+			if l := lock.Pins[key]; !reflect.DeepEqual(l, r.Lock.Pins[key]) {
+				detail = append(detail, said(l)...)
 			}
 		}
 		ops = append(ops, plan.WriteFile(d.Files, r.Root, "kit.lock", text, detail...))
@@ -137,9 +148,9 @@ func (r Repo) writes(d Desk, yml string, pinned []string, lock Lock) ([]plan.Ope
 }
 
 // said says a locked tool as a plan shows it: each platform's file, its digest, and what confirmed it.
-func said(name string, l Locked) []string {
-	lines := []string{fmt.Sprintf("%s %s, for each platform:", name, l.Version)}
-	for _, p := range Platforms {
+func said(l Locked) []string {
+	lines := []string{l.Pin + ", for each platform:"}
+	for _, p := range sources.Platforms {
 		f := l.Files[p]
 		by := "confirmed by " + strings.Join(f.Confirmed, " and ")
 		if len(f.Confirmed) == 0 {
@@ -162,69 +173,80 @@ func alone(d Desk, r Repo, what string) error {
 	return nil
 }
 
-// Add plans to pin a tool, given as name or name@version, and to lock it for every platform. With no version, it is
-// the tool's newest release. The plan writes kit.yml and kit.lock, each only where it changes. Where mise is in use,
-// it refuses, and says to pin the tool in mise's file.
-func Add(ctx context.Context, d Desk, r Repo, list map[string]Entry, tool string, unconfirmed bool) (plan.Plan,
-	Locked, error) {
-	name, version, _ := strings.Cut(tool, "@")
-	if err := alone(d, r, "pin "+name+" in mise's own file"); err != nil {
-		return plan.Plan{}, Locked{}, err
-	}
-	e, err := entryFor(r.pinOf(name), list)
+// Add plans to pin a tool, given as a pin, and to lock it for every platform. With no version, it is the tool's
+// newest. The plan writes kit.yml and kit.lock, each only where it changes. The pin's source is one kit.yml names.
+// Where mise is in use, it refuses, and says to pin the tool in mise's file.
+func Add(ctx context.Context, d Desk, r Repo, text string, unconfirmed bool) (plan.Plan, Locked, error) {
+	pin, err := sources.ParsePin(text)
 	if err != nil {
 		return plan.Plan{}, Locked{}, err
 	}
-	if version == "" {
-		if version, err = newest(ctx, d.Releases, e); err != nil {
+	if err := alone(d, r, "pin "+pin.ID+" in mise's own file"); err != nil {
+		return plan.Plan{}, Locked{}, err
+	}
+	src, ok := r.Sources[pin.Source]
+	if !ok {
+		return plan.Plan{}, Locked{}, fmt.Errorf("%s names the source %s, and kit.yml's sources: names no %s: name it "+
+			"there once, with its kind and its settings, as kit: {kind: kit}", text, pin.Source, pin.Source)
+	}
+	if pin.Version == "" {
+		versions, err := src.Versions(ctx, pin.ID)
+		if err != nil {
 			return plan.Plan{}, Locked{}, err
 		}
+		pin.Version = versions[0]
 	}
-	l, err := Resolve(ctx, d.Releases, d.Downloads, name, version, e, unconfirmed)
+	l, err := resolve(ctx, d, src, pin, unconfirmed)
 	if err != nil {
 		return plan.Plan{}, Locked{}, err
 	}
-	yml, err := Repin(r.KitYML, name, version)
+	yml, err := Repin(r.KitYML, pin)
 	if err != nil {
 		return plan.Plan{}, Locked{}, err
 	}
-	lock := Lock{Tools: maps.Clone(r.Lock.Tools)}
-	lock.Tools[name] = l
-	ops, err := r.writes(d, yml, []string{"pins " + name + " at " + version}, lock)
-	return plan.Plan{Act: "tools add " + name + "@" + version, Operations: ops}, l, err
+	lock := Lock{Version: lockVersion, Pins: maps.Clone(r.Lock.Pins)}
+	lock.Pins[pin.Key()] = l
+	if err := oneEach(lock); err != nil {
+		return plan.Plan{}, Locked{}, err
+	}
+	ops, err := r.writes(d, yml, []string{"pins " + pin.String()}, lock)
+	return plan.Plan{Act: "tools add " + pin.String(), Operations: ops}, l, err
 }
 
-// newest gives the version of a tool's newest release, from its tag.
-func newest(ctx context.Context, releases ports.Releases, e Entry) (string, error) {
-	tag, err := releases.Newest(ctx, e.GitHub)
+// resolve locks a pin from what its source holds of it now.
+func resolve(ctx context.Context, d Desk, src sources.Source, pin sources.Pin, unconfirmed bool) (Locked, error) {
+	read, err := src.Read(ctx, pin.ID)
 	if err != nil {
-		return "", err
+		return Locked{}, err
 	}
-	before, after, _ := strings.Cut(e.Tag, "{version}")
-	version, ok := strings.CutPrefix(tag, before)
-	version, okAfter := strings.CutSuffix(version, after)
-	if !ok || !okAfter || version == "" {
-		return "", fmt.Errorf("the newest release of %s is tagged %s, which %s does not name", e.GitHub, tag, e.Tag)
+	e, err := src.Entry(ctx, pin.ID, pin.Version)
+	if err != nil {
+		return Locked{}, err
 	}
-	return version, nil
+	return Resolve(ctx, d.Releases, d.Downloads, pin, read, e, unconfirmed)
 }
 
-// Relock plans to lock every pin again, for every platform, and to keep nothing else in kit.lock. Where mise is in
-// use, it refuses, as Add does.
-func Relock(ctx context.Context, d Desk, r Repo, list map[string]Entry, unconfirmed bool) (plan.Plan, error) {
+// Relock plans to lock every pin again, for every platform, and to keep nothing else in kit.lock. Where kit.yml is of
+// its first shape, the plan writes it anew too. Where mise is in use, it refuses, as Add does.
+func Relock(ctx context.Context, d Desk, r Repo, unconfirmed bool) (plan.Plan, error) {
 	if err := alone(d, r, "mise locks them, and kit.lock is not kept beside it"); err != nil {
 		return plan.Plan{}, err
 	}
-	lock := Lock{Tools: map[string]Locked{}}
+	lock := Lock{Version: lockVersion, Pins: map[string]Locked{}}
 	for _, pin := range r.Pins {
-		e, err := entryFor(pin, list)
+		l, err := resolve(ctx, d, r.Sources[pin.Source], pin, unconfirmed)
 		if err != nil {
 			return plan.Plan{}, err
 		}
-		if lock.Tools[pin.Name], err = Resolve(ctx, d.Releases, d.Downloads, pin.Name, pin.Version, e, unconfirmed); err != nil {
-			return plan.Plan{}, err
-		}
+		lock.Pins[pin.Key()] = l
 	}
-	ops, err := r.writes(d, r.KitYML, nil, lock)
+	if err := oneEach(lock); err != nil {
+		return plan.Plan{}, err
+	}
+	yml, detail := r.KitYML, []string(nil)
+	if r.Rewritten != "" {
+		yml, detail = r.Rewritten, []string{"writes each pin with its source, the shape kit.yml takes now"}
+	}
+	ops, err := r.writes(d, yml, detail, lock)
 	return plan.Plan{Act: "tools lock", Operations: ops}, err
 }

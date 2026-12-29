@@ -14,10 +14,11 @@ import (
 
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/ports"
+	"github.com/empowerite/kit/internal/sources"
 )
 
-// kits are the files of kit's own a clone's trust covers, and the .envrc that direnv runs: of kit.yml, its tools:
-// alone, which name what kit fetches and runs.
+// kits are the files of kit's own a clone's trust covers, and the .envrc that direnv runs: of kit.yml, its sources:
+// and its tools: alone, which name what kit fetches and runs.
 var kits = []string{"kit.yml", "kit.lock", ".envrc"}
 
 // covers gives the files a clone's trust covers, by their paths from the root, those of them that exist: kit's, and
@@ -51,14 +52,16 @@ type Covered struct {
 	Tools map[string]Seen   `json:"tools"`
 }
 
-// Seen is a tool as a trust saw it: its version, and the addresses of its files.
+// Seen is a tool as a trust saw it: its version, the addresses of its files, and the names of the programs it puts on
+// the PATH, on any platform.
 type Seen struct {
-	Version string   `json:"version"`
-	URLs    []string `json:"urls"`
+	Version  string   `json:"version"`
+	URLs     []string `json:"urls"`
+	Programs []string `json:"programs"`
 }
 
-// cover reads what a clone's trust covers, as the repository holds it now. Of kit.yml, it is the pins, as kit reads
-// them, so that a change to the rest of kit.yml asks for no new trust.
+// cover reads what a clone's trust covers, as the repository holds it now. Of kit.yml, it is the sources and the pins,
+// as kit reads them, so that a change to the rest of kit.yml asks for no new trust.
 func cover(d Desk, r Repo) (Covered, error) {
 	c := Covered{Files: map[string]string{}, Tools: map[string]Seen{}}
 	names, err := covers(d, r)
@@ -71,20 +74,27 @@ func cover(d Desk, r Repo) (Covered, error) {
 		case err != nil:
 			return c, err
 		case name == "kit.yml" && len(r.Pins) > 0:
-			pins, _ := json.Marshal(r.Pins)
-			c.Files[name] = digestOf(pins)
+			named, _ := json.Marshal(struct {
+				Sources []sources.Config
+				Pins    []sources.Pin
+			}{r.Configs, r.Pins})
+			c.Files[name] = digestOf(named)
 		case name != "kit.yml" && text != nil:
 			c.Files[name] = digestOf(text)
 		}
 	}
-	for name, l := range r.Lock.Tools {
+	for key, l := range r.Lock.Pins {
 		var urls []string
-		for _, p := range Platforms {
+		programs := map[string]bool{}
+		for _, p := range sources.Platforms {
 			if f, ok := l.Files[p]; ok {
 				urls = append(urls, f.URL)
+				for name := range f.Programs {
+					programs[name] = true
+				}
 			}
 		}
-		c.Tools[name] = Seen{l.Version, urls}
+		c.Tools[key] = Seen{l.Version, urls, slices.Sorted(maps.Keys(programs))}
 	}
 	return c, nil
 }
@@ -149,17 +159,21 @@ func Allowed(ctx context.Context, d Desk, r Repo) error {
 	return fmt.Errorf("kit runs nothing in this clone until you trust it: kit trust shows what it would run, and asks you")
 }
 
-// Changes says what changed between what was trusted and what the clone holds now: which tool, which version, and
-// which addresses, and which files.
+// Changes says what changed between what was trusted and what the clone holds now: which tool, which version, which
+// programs, and which addresses, and which files.
 func Changes(before, after Covered) []string {
 	var said []string
 	for _, name := range slices.Sorted(maps.Keys(after.Tools)) {
 		now, was := after.Tools[name], before.Tools[name]
+		runs := ""
+		if len(now.Programs) > 0 {
+			runs = ", and runs " + strings.Join(now.Programs, " and ")
+		}
 		switch {
 		case was.Version == "":
-			said = append(said, fmt.Sprintf("%s %s is new, from:", name, now.Version))
-		case was.Version != now.Version || !slices.Equal(was.URLs, now.URLs):
-			said = append(said, fmt.Sprintf("%s %s, which was %s, from:", name, now.Version, was.Version))
+			said = append(said, fmt.Sprintf("%s %s is new%s, from:", name, now.Version, runs))
+		case was.Version != now.Version || !slices.Equal(was.URLs, now.URLs) || !slices.Equal(was.Programs, now.Programs):
+			said = append(said, fmt.Sprintf("%s %s, which was %s%s, from:", name, now.Version, was.Version, runs))
 		default:
 			continue
 		}
@@ -188,7 +202,7 @@ func Changes(before, after Covered) []string {
 		now, was := after.Files[name], before.Files[name]
 		is := " is"
 		if name == "kit.yml" {
-			name, is = "kit.yml's tools", " are"
+			name, is = "kit.yml's sources and pins", " are"
 		}
 		switch {
 		case now == was:

@@ -14,20 +14,21 @@ import (
 	"time"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
+	"github.com/empowerite/kit/internal/sources"
 	"github.com/empowerite/kit/internal/toolchain"
 )
 
 // forge gives releases and downloads that hold shellcheck 0.11.0, as kit's own list names its files.
 func forge(t *testing.T) (*fake.Releases, fake.Downloads) {
 	t.Helper()
-	list, err := toolchain.List()
+	list, err := sources.List()
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := list["shellcheck"]
 	r := &fake.Releases{Tags: map[string]string{e.GitHub: "v0.11.0"}}
 	d := fake.Downloads{}
-	for _, p := range toolchain.Platforms {
+	for _, p := range sources.Platforms {
 		name := strings.ReplaceAll(e.Files[p], "{version}", "0.11.0")
 		var b bytes.Buffer
 		z := gzip.NewWriter(&b)
@@ -44,9 +45,15 @@ func forge(t *testing.T) (*fake.Releases, fake.Downloads) {
 	return r, d
 }
 
+// kitSource is the lines of kit.yml that name kit's own list as the source kit.
+const kitSource = "sources:\n  kit:\n    kind: kit\n"
+
+// toolsDesk gives a desk at /r, whose kit.yml names kit's list as the source kit.
 func toolsDesk(t *testing.T, presence *fake.Presence) toolchain.Desk {
 	r, d := forge(t)
-	return toolchain.Desk{Dir: "/r", Files: fake.NewFiles(), Git: &fake.Git{RootDir: "/r", CommonDir: "/r/.git"},
+	files := fake.NewFiles()
+	files.Write("/r/kit.yml", []byte(kitSource), 0o644)
+	return toolchain.Desk{Dir: "/r", Files: files, Git: &fake.Git{RootDir: "/r", CommonDir: "/r/.git"},
 		Releases: r, Downloads: d, Presence: presence, Clock: &fake.Clock{T: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)}}
 }
 
@@ -64,18 +71,18 @@ func runTools(t *testing.T, d toolchain.Desk, args ...string) (int, string, stri
 func TestToolsAddShowsThePlanAndAppliesItOnceApproved(t *testing.T) {
 	presence := &fake.Presence{}
 	d := toolsDesk(t, presence)
-	code, out, err := runTools(t, d, "tools", "add", "shellcheck")
-	if code != 0 || err != "" || !strings.HasPrefix(out, "Plan  kit tools add shellcheck@0.11.0, ") ||
+	code, out, err := runTools(t, d, "tools", "add", "kit:shellcheck")
+	if code != 0 || err != "" || !strings.HasPrefix(out, "Plan  kit tools add kit:shellcheck@0.11.0, ") ||
 		!strings.Contains(out, "  done      files  write kit.lock\n") {
 		t.Errorf("tools add = %d, %q, %q; want the plan, then each step done", code, out, err)
 	}
 	if len(presence.Asked) != 1 {
 		t.Errorf("tools add asked for presence %d times; want once", len(presence.Asked))
 	}
-	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != "tools:\n  shellcheck: 0.11.0\n" {
+	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource+"tools:\n  - kit:shellcheck@0.11.0\n" {
 		t.Errorf("kit.yml holds %q", yml)
 	}
-	code, out, _ = runTools(t, d, "tools", "add", "shellcheck@0.11.0")
+	code, out, _ = runTools(t, d, "tools", "add", "kit:shellcheck@0.11.0")
 	if code != 0 || out != "kit: nothing to change: kit.yml and kit.lock hold it already\n" {
 		t.Errorf("tools add of what is pinned = %d, %q", code, out)
 	}
@@ -84,16 +91,16 @@ func TestToolsAddShowsThePlanAndAppliesItOnceApproved(t *testing.T) {
 func TestAnApprovalWeakerThanTheMachinesOwnSaysSo(t *testing.T) {
 	typed := &fake.Presence{}
 	typed.Proof.Kind, typed.Proof.Weaker = "typed", true
-	code, out, _ := runTools(t, toolsDesk(t, typed), "tools", "add", "shellcheck")
+	code, out, _ := runTools(t, toolsDesk(t, typed), "tools", "add", "kit:shellcheck")
 	if code != 0 || !strings.Contains(out, "\nkit: approved by a typed answer, which is weaker than the machine's own proof that you are here\n  done") {
 		t.Errorf("tools add approved by a typed answer = %d, %q; want it said to be weaker", code, out)
 	}
 	owner := &fake.Presence{}
 	owner.Proof.Kind = "owner"
-	if code, out, _ := runTools(t, toolsDesk(t, owner), "tools", "add", "shellcheck"); code != 0 || strings.Contains(out, "weaker") {
+	if code, out, _ := runTools(t, toolsDesk(t, owner), "tools", "add", "kit:shellcheck"); code != 0 || strings.Contains(out, "weaker") {
 		t.Errorf("tools add approved by the machine's own proof = %d, %q; want nothing said of weaker", code, out)
 	}
-	code, out, _ = runTools(t, toolsDesk(t, typed), "tools", "add", "shellcheck", "--json")
+	code, out, _ = runTools(t, toolsDesk(t, typed), "tools", "add", "kit:shellcheck", "--json")
 	var got struct {
 		Approval struct {
 			Kind   string
@@ -108,30 +115,30 @@ func TestAnApprovalWeakerThanTheMachinesOwnSaysSo(t *testing.T) {
 func TestToolsAddWithPlanChangesNothing(t *testing.T) {
 	presence := &fake.Presence{}
 	d := toolsDesk(t, presence)
-	code, out, _ := runTools(t, d, "tools", "add", "shellcheck", "--plan")
+	code, out, _ := runTools(t, d, "tools", "add", "kit:shellcheck", "--plan")
 	if code != 0 || !strings.Contains(out, "  files  write kit.yml\n") || len(presence.Asked) != 0 {
 		t.Errorf("tools add --plan = %d, %q, asked %d times; want the plan, and no question", code, out, len(presence.Asked))
 	}
-	if _, err := d.Files.Read("/r/kit.yml"); err == nil {
+	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource {
 		t.Error("tools add --plan wrote kit.yml")
 	}
-	code, out, _ = runTools(t, d, "tools", "add", "shellcheck", "--plan", "--json")
+	code, out, _ = runTools(t, d, "tools", "add", "kit:shellcheck", "--plan", "--json")
 	var got struct {
 		Schema string
 		Plan   struct{ Act string }
 	}
-	if json.Unmarshal([]byte(out), &got); code != 0 || got.Schema != "kit/plan" || got.Plan.Act != "tools add shellcheck@0.11.0" {
+	if json.Unmarshal([]byte(out), &got); code != 0 || got.Schema != "kit/plan" || got.Plan.Act != "tools add kit:shellcheck@0.11.0" {
 		t.Errorf("tools add --plan --json = %d, %q", code, out)
 	}
 }
 
 func TestToolsAddRefusesWithNoPresence(t *testing.T) {
 	d := toolsDesk(t, &fake.Presence{Err: errors.New("presence: nobody is here to approve")})
-	code, out, err := runTools(t, d, "tools", "add", "shellcheck")
+	code, out, err := runTools(t, d, "tools", "add", "kit:shellcheck")
 	if code != 1 || !strings.HasPrefix(out, "Plan  ") || err != "kit: presence: nobody is here to approve\n" {
 		t.Errorf("tools add = %d, %q, %q; want the plan, then the refusal", code, out, err)
 	}
-	if _, err := d.Files.Read("/r/kit.yml"); err == nil {
+	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource {
 		t.Error("tools add wrote kit.yml with no approval")
 	}
 }
@@ -139,7 +146,7 @@ func TestToolsAddRefusesWithNoPresence(t *testing.T) {
 func TestToolsAddSaysAResultAsJSON(t *testing.T) {
 	d := toolsDesk(t, &fake.Presence{})
 	d.Files.(*fake.Files).Fail["write /r/kit.lock"] = errors.New("disk full")
-	code, out, _ := runTools(t, d, "tools", "add", "shellcheck", "--json")
+	code, out, _ := runTools(t, d, "tools", "add", "kit:shellcheck", "--json")
 	var got struct {
 		Result struct {
 			Done    []map[string]any
@@ -151,19 +158,35 @@ func TestToolsAddSaysAResultAsJSON(t *testing.T) {
 	if code != 1 || got.Result.Error != "disk full" || len(got.Result.NotDone) != 1 {
 		t.Errorf("tools add --json = %d, %q; want the result, with kit.lock not done", code, out)
 	}
-	if code, out, err := runTools(t, toolsDesk(t, &fake.Presence{}), "tools", "add", "shellcheck", "--json"); code != 0 ||
-		!strings.Contains(out, `"error": ""`) || !strings.HasPrefix(err, "Plan  kit tools add shellcheck@0.11.0, ") {
+	if code, out, err := runTools(t, toolsDesk(t, &fake.Presence{}), "tools", "add", "kit:shellcheck", "--json"); code != 0 ||
+		!strings.Contains(out, `"error": ""`) || !strings.HasPrefix(err, "Plan  kit tools add kit:shellcheck@0.11.0, ") {
 		t.Errorf("tools add --json = %d, %q, %q; want the plan on stderr, then the result with no error", code, out, err)
 	}
 }
 
 func TestToolsLockLocksThePinsAgain(t *testing.T) {
 	d := toolsDesk(t, &fake.Presence{})
-	runTools(t, d, "tools", "add", "shellcheck")
+	runTools(t, d, "tools", "add", "kit:shellcheck")
 	d.Files.Write("/r/kit.lock", []byte("{\"tools\": {}}\n"), 0o644)
 	code, out, err := runTools(t, d, "tools", "lock")
 	if code != 0 || !strings.Contains(out, "  done      files  write kit.lock\n") {
 		t.Errorf("tools lock = %d, %q, %q", code, out, err)
+	}
+}
+
+func TestToolsLockAloneOpensAKitYmlOfTheFirstShape(t *testing.T) {
+	d := toolsDesk(t, &fake.Presence{})
+	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.11.0\n"), 0o644)
+	if code, _, err := runTools(t, d, "tools", "add", "kit:shellcheck"); code != 1 ||
+		!strings.Contains(err, "kit tools lock writes it so:\n\n  sources:\n") {
+		t.Errorf("tools add on kit.yml of the first shape = %d, %q; want it refused, with the new lines", code, err)
+	}
+	code, out, err := runTools(t, d, "tools", "lock")
+	if code != 0 || !strings.Contains(out, "  done      files  write kit.yml\n") {
+		t.Errorf("tools lock = %d, %q, %q", code, out, err)
+	}
+	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource+"tools:\n  - kit:shellcheck@0.11.0\n" {
+		t.Errorf("kit.yml holds %q", yml)
 	}
 }
 
@@ -180,20 +203,26 @@ func TestToolsSayWhatStandsInTheirWay(t *testing.T) {
 			e.Git = &fake.Git{Err: errors.New("git: /r is in no working tree of a clone")}
 			return e, nil
 		}, []string{"tools", "add", "x"}, "kit: git: /r is in no working tree of a clone\n"},
-		{func() (toolchain.Desk, error) { return d, nil }, []string{"tools", "add", "mystery"}, "kit: kit's list holds no mystery"},
+		{func() (toolchain.Desk, error) { return d, nil }, []string{"tools", "add", "kit:mystery"}, "kit: kit's list holds no mystery"},
 		{func() (toolchain.Desk, error) {
 			e := d
 			e.Files = fake.NewFiles()
-			e.Files.Write("/r/kit.yml", []byte("tools:\n  mystery: 1.0.0\n"), 0o644)
+			e.Files.Write("/r/kit.yml", []byte(kitSource+"tools:\n  - kit:mystery@1.0.0\n"), 0o644)
 			return e, nil
 		}, []string{"tools", "lock"}, "kit: kit's list holds no mystery"},
+		{func() (toolchain.Desk, error) {
+			e := d
+			e.Files = fake.NewFiles()
+			e.Files.Write("/r/kit.yml", []byte("tools: [\n"), 0o644)
+			return e, nil
+		}, []string{"tools", "lock"}, "kit: kit.yml:"},
 		{func() (toolchain.Desk, error) {
 			e := d
 			e.Files = fake.NewFiles()
 			e.Files.(*fake.Files).Fail["read /r/kit.yml"] = errors.New("broken")
 			e.Files.Write("/r/kit.yml", nil, 0o644)
 			return e, nil
-		}, []string{"tools", "add", "shellcheck", "--plan"}, "kit: broken"},
+		}, []string{"tools", "add", "kit:shellcheck", "--plan"}, "kit: broken"},
 	} {
 		all, _ := Commands()
 		var stdout, stderr bytes.Buffer

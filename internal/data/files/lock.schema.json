@@ -3,91 +3,170 @@
   "title": "a repository's kit.lock",
   "type": "object",
   "properties": {
-    "tools": {
+    "version": {
+      "const": 2
+    },
+    "pins": {
       "type": "object",
       "additionalProperties": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "string",
-            "minLength": 1
-          },
-          "entry": {
-            "$ref": "#/$defs/entry"
-          },
-          "files": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/$defs/file"
-            }
-          }
-        },
-        "required": [
-          "version",
-          "entry",
-          "files"
-        ],
-        "additionalProperties": false
+        "$ref": "#/$defs/locked"
       },
       "propertyNames": {
-        "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        "pattern": "^[a-z][a-z0-9-]*:(@[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9][A-Za-z0-9._/-]*)$"
       }
     }
   },
   "required": [
-    "tools"
+    "version",
+    "pins"
   ],
   "additionalProperties": false,
   "$defs": {
-    "entry": {
+    "locked": {
       "type": "object",
       "properties": {
-        "github": {
+        "pin": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+          "minLength": 1
         },
-        "tag": {
+        "version": {
           "type": "string",
-          "pattern": "\\{version\\}"
+          "pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]*$"
         },
-        "files": {
+        "source": {
           "type": "object",
           "properties": {
-            "darwin/arm64": {
-              "$ref": "#/$defs/name"
+            "kind": {
+              "type": "string",
+              "minLength": 1
             },
-            "darwin/amd64": {
-              "$ref": "#/$defs/name"
+            "at": {
+              "type": "string"
             },
-            "linux/arm64": {
-              "$ref": "#/$defs/name"
-            },
-            "linux/amd64": {
-              "$ref": "#/$defs/name"
+            "digest": {
+              "$ref": "#/$defs/digest"
             }
           },
           "required": [
-            "darwin/arm64",
-            "darwin/amd64",
-            "linux/arm64",
-            "linux/amd64"
+            "kind",
+            "digest"
           ],
           "additionalProperties": false
         },
-        "program": {
-          "type": "string",
-          "minLength": 1
+        "entry": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "$ref": "#/$defs/platforms",
+              "additionalProperties": {
+                "$ref": "#/$defs/entryFile"
+              }
+            }
+          },
+          "required": [
+            "files"
+          ],
+          "additionalProperties": false
         },
-        "checksums": {
-          "type": "string",
-          "minLength": 1
+        "files": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "darwin/arm64",
+              "darwin/amd64",
+              "linux/arm64",
+              "linux/amd64"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/file"
+          }
         }
       },
       "required": [
-        "github",
-        "tag",
-        "files",
-        "program"
+        "pin",
+        "version",
+        "source",
+        "entry",
+        "files"
+      ],
+      "additionalProperties": false
+    },
+    "platforms": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "darwin/arm64",
+          "darwin/amd64",
+          "linux/arm64",
+          "linux/amd64"
+        ]
+      },
+      "required": [
+        "darwin/arm64",
+        "darwin/amd64",
+        "linux/arm64",
+        "linux/amd64"
+      ]
+    },
+    "entryFile": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "format": {
+          "enum": [
+            "tar.gz",
+            "zip"
+          ]
+        },
+        "checksums": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "release": {
+          "type": "object",
+          "properties": {
+            "repo": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "repo",
+            "tag",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "programs": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/program"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "rosetta": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "url",
+        "format",
+        "programs"
       ],
       "additionalProperties": false
     },
@@ -101,12 +180,28 @@
         "digest": {
           "$ref": "#/$defs/digest"
         },
-        "program": {
-          "type": "string",
-          "minLength": 1
-        },
-        "program_digest": {
-          "$ref": "#/$defs/digest"
+        "programs": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/program"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "required": [
+              "path",
+              "digest"
+            ],
+            "additionalProperties": false
+          }
         },
         "confirmed": {
           "type": "array",
@@ -122,19 +217,18 @@
       "required": [
         "url",
         "digest",
-        "program",
-        "program_digest",
+        "programs",
         "confirmed"
       ],
       "additionalProperties": false
     },
+    "program": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$"
+    },
     "digest": {
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
-    },
-    "name": {
-      "type": "string",
-      "pattern": "\\.(tar\\.gz|zip)$"
     }
   }
 }

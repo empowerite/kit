@@ -18,7 +18,7 @@ func pinnedDesk(t *testing.T) toolchain.Desk {
 	d.Machine = &fake.Machine{OS: "linux", Arch: "amd64", CacheDir: "/cache/kit", Kit: "/usr/bin/kit", Env: []string{"PATH=/usr/bin"}}
 	d.Processes = &fake.Processes{}
 	d.Files.Write("/usr/bin/kit", []byte("kit"), 0o755)
-	if code, _, err := runTools(t, d, "tools", "add", "shellcheck@0.11.0"); code != 0 {
+	if code, _, err := runTools(t, d, "tools", "add", "kit:shellcheck@0.11.0"); code != 0 {
 		t.Fatalf("tools add gave %d, %s", code, err)
 	}
 	return d
@@ -27,7 +27,7 @@ func pinnedDesk(t *testing.T) toolchain.Desk {
 func TestToolsListsTheTools(t *testing.T) {
 	d := pinnedDesk(t)
 	code, out, _ := runTools(t, d, "tools")
-	if code != 0 || out != "  shellcheck  0.11.0  kit.yml  not fetched here\n" {
+	if code != 0 || out != "  kit:shellcheck  0.11.0  kit.yml  not fetched here\n" {
 		t.Errorf("tools = %d, %q", code, out)
 	}
 	code, out, _ = runTools(t, d, "tools", "--json")
@@ -71,7 +71,7 @@ func TestToolsPathPrintsTheProgram(t *testing.T) {
 	if code, out, _ := runTools(t, d, "tools", "path", "shellcheck", "--json", "--trust=checkout"); code != 0 || !strings.Contains(out, `"path": "/cache/kit/tools/`) {
 		t.Errorf("tools path --json = %d, %q", code, out)
 	}
-	if code, _, err := runTools(t, d, "tools", "path", "lychee", "--trust=checkout"); code != 1 || !strings.Contains(err, "holds no lychee") {
+	if code, _, err := runTools(t, d, "tools", "path", "lychee", "--trust=checkout"); code != 1 || !strings.Contains(err, "holds no program lychee") {
 		t.Errorf("tools path lychee = %d, %q", code, err)
 	}
 }
@@ -143,7 +143,7 @@ func TestTrustShowsWhatItCoversAndRecordsIt(t *testing.T) {
 	d.Processes.(*fake.Processes).Prints = map[string]string{"status --json": `{"state": {"foundRC": {"allowed": 1}}}`}
 	d.Files.Write("/r/.envrc", []byte("eval \"$(kit env --shell=direnv)\"\n"), 0o644)
 	code, out, err := runTools(t, d, "trust")
-	for _, want := range []string{"What changed since you last trusted this clone:", "  shellcheck 0.11.0 is new, from:",
+	for _, want := range []string{"What changed since you last trusted this clone:", "  kit:shellcheck 0.11.0 is new, and runs shellcheck, from:",
 		"direnv has not allowed this .envrc: kit trust covers it", "  trust   trust what this clone holds: .envrc, kit.lock, kit.yml",
 		"  done      direnv  direnv allow /r/.envrc"} {
 		if !strings.Contains(out, want) {
@@ -162,20 +162,20 @@ func TestTrustShowsWhatItCoversAndRecordsIt(t *testing.T) {
 	if code, _, _ := runTools(t, d, "tools", "fetch"); code != 0 {
 		t.Errorf("once trusted, tools fetch = %d", code)
 	}
-	// Trust covers kit.yml's tools, and not the rest of it.
-	d.Files.Write("/r/kit.yml", []byte("# a comment\ntools:\n  shellcheck: 0.11.0\n"), 0o644)
+	// Trust covers kit.yml's sources and pins, and not the rest of it.
+	d.Files.Write("/r/kit.yml", []byte("# a comment\n"+kitSource+"tools:\n  - kit:shellcheck@0.11.0\n"), 0o644)
 	if code, out, _ := runTools(t, d, "trust"); code != 0 || !strings.HasPrefix(out, "kit trusts this clone already") {
-		t.Errorf("trust of kit.yml with its tools as they were = %d, %q; want nothing to approve", code, out)
+		t.Errorf("trust of kit.yml with its sources and pins as they were = %d, %q; want nothing to approve", code, out)
 	}
-	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.12.0\n"), 0o644)
-	if code, out, err := runTools(t, d, "trust", "--json"); code != 0 || !strings.Contains(err, "kit.yml's tools changed") || !strings.Contains(out, `"result"`) {
+	d.Files.Write("/r/kit.yml", []byte(kitSource+"tools:\n  - kit:shellcheck@0.12.0\n"), 0o644)
+	if code, out, err := runTools(t, d, "trust", "--json"); code != 0 || !strings.Contains(err, "kit.yml's sources and pins changed") || !strings.Contains(out, `"result"`) {
 		t.Errorf("trust --json of a change = %d, %q, %q; want what changed on stderr first", code, out, err)
 	}
 	if code, out, _ := runTools(t, d, "trust"); code != 0 || !strings.HasPrefix(out, "kit trusts this clone already") {
 		t.Errorf("trust once more = %d, %q", code, out)
 	}
 	// Contents trusted before are trusted still: several sets are held at once.
-	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.11.0\n"), 0o644)
+	d.Files.Write("/r/kit.yml", []byte(kitSource+"tools:\n  - kit:shellcheck@0.11.0\n"), 0o644)
 	if code, out, _ := runTools(t, d, "trust"); code != 0 || !strings.HasPrefix(out, "kit trusts this clone already") {
 		t.Errorf("trust of contents trusted before = %d, %q", code, out)
 	}
@@ -190,9 +190,9 @@ func TestToolsCheckSaysEachFindingAndItsFix(t *testing.T) {
 	if code, out, _ := runTools(t, d, "tools", "check"); code != 0 || !strings.HasPrefix(out, "kit tools check: ok") {
 		t.Errorf("tools check = %d, %q", code, out)
 	}
-	d.Files.Write("/r/kit.lock", []byte("{\"tools\": {}}\n"), 0o644)
+	d.Files.Write("/r/kit.lock", []byte("{\"version\": 2, \"pins\": {}}\n"), 0o644)
 	code, out, _ := runTools(t, d, "tools", "check")
-	if code != 1 || out != "kit.lock: kit.lock holds no shellcheck\n  why  kit.yml pins it, and no digest says which bytes to run\n  fix  kit tools lock\n" {
+	if code != 1 || out != "kit.lock: kit.lock holds no kit:shellcheck\n  why  kit.yml pins it, and no digest says which bytes to run\n  fix  kit tools lock\n" {
 		t.Errorf("tools check = %d, %q", code, out)
 	}
 	code, out, _ = runTools(t, d, "tools", "check", "--json")

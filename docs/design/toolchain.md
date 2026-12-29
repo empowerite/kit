@@ -96,6 +96,10 @@ Everything else below is a proposal, and the list under [Calls made here](#calls
 
 ### The pins and the lock
 
+> The shape of `kit.yml` and `kit.lock` below is the first. Since #65, `kit.yml` names each source once, under
+> `sources:`, and `tools:` is a list of pins, each of which names its source, as `kit:shellcheck@0.11.0`; `kit.lock`
+> is keyed by pin. `kit tools lock` writes a `kit.yml` of the first shape anew. #65's body holds that design.
+
 A repository that has adopted kit has a `kit.yml` at its root. This design gives it one key, `tools:`, a tool's
 name and its version:
 

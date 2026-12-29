@@ -19,6 +19,7 @@ import (
 
 	"github.com/empowerite/kit/internal/data"
 	"github.com/empowerite/kit/internal/ports"
+	"github.com/empowerite/kit/internal/sources"
 )
 
 var ctx = context.Background()
@@ -120,128 +121,114 @@ func (f *forge) Get(_ context.Context, url string, limit int64) ([]byte, error) 
 	return nil, fmt.Errorf("download: %s: not found", url)
 }
 
-// shellcheck is an entry in the shape of kit's own for shellcheck, with each platform's archive in the forge.
-func shellcheck(t *testing.T, f *forge, version string, keep bool) Entry {
+// shellcheck is kit's own entry of shellcheck, with each platform's archive of that version in the forge.
+func shellcheck(t *testing.T, f *forge, version string, keep bool) sources.Template {
 	t.Helper()
-	e := Entry{GitHub: "koalaman/shellcheck", Tag: "v{version}", Program: "shellcheck-v{version}/shellcheck",
-		Files: map[Platform]string{}}
-	for _, p := range Platforms {
-		name := "shellcheck-v{version}." + strings.ReplaceAll(string(p), "/", ".") + ".tar.gz"
-		e.Files[p] = name
+	list, _ := sources.List()
+	e := list["shellcheck"]
+	for _, p := range sources.Platforms {
+		name := strings.ReplaceAll(e.Files[p], "{version}", version)
 		body := tgz(t, map[string]string{"shellcheck-v" + version + "/shellcheck": "shellcheck " + version + " for " + string(p),
 			"shellcheck-v" + version + "/README.txt": "read me"})
-		f.release(e.GitHub, "v"+version, expand(name, version, ""), body, keep)
+		f.release(e.GitHub, "v"+version, name, body, keep)
 	}
 	return e
 }
 
-func TestKitsListNamesAllFourPlatformsForEveryTool(t *testing.T) {
-	list, err := List()
+// pinOf reads a pin a test gives.
+func pinOf(t *testing.T, text string) sources.Pin {
+	t.Helper()
+	pin, err := sources.ParsePin(text)
 	if err != nil {
-		t.Fatalf("List gave the error %v", err)
+		t.Fatal(err)
 	}
-	for _, name := range []string{"shellcheck", "lychee"} {
-		e, ok := list[name]
-		if !ok {
-			t.Errorf("kit's list holds no %s", name)
-		}
-		for _, p := range Platforms {
-			if e.Files[p] == "" {
-				t.Errorf("kit's entry of %s names no file for %s", name, p)
-			}
-		}
-	}
-	if list["lychee"].Checksums != "{file}.sha256" {
-		t.Errorf("lychee's checksums are %q; want {file}.sha256", list["lychee"].Checksums)
-	}
+	return pin
 }
 
-func TestExpandFillsTheHoles(t *testing.T) {
-	if got := expand("{dir}/lychee {version} {file}", "0.24.2", "lychee-x.tar.gz"); got != "lychee-x/lychee 0.24.2 lychee-x.tar.gz" {
-		t.Errorf("expand = %q", got)
-	}
-	if got := expand("{dir}", "1", "a.zip"); got != "a" {
-		t.Errorf("expand of a zip's {dir} = %q; want a", got)
-	}
+// resolveKit locks a pin from an entry, as a source of the kind kit reads it.
+func resolveKit(t *testing.T, releases ports.Releases, downloads ports.Downloads, pin string, e sources.Template,
+	unconfirmed bool) (Locked, error) {
+	t.Helper()
+	p := pinOf(t, pin)
+	return Resolve(ctx, releases, downloads, p, sources.Read{Kind: "kit", Digest: "sha256:0"}, e.At(p.Version), unconfirmed)
 }
 
-func TestReadPinsTakesAVersionOrAnEntryOfTheRepositorysOwn(t *testing.T) {
-	text := "tools:\n  shellcheck: 0.11.0\n  mine:\n    version: \"2.0\"\n    github: me/mine\n    tag: v{version}\n" +
-		"    program: mine\n    files:\n      darwin/arm64: m.zip\n      darwin/amd64: m.zip\n      linux/arm64: m.zip\n      linux/amd64: m.zip\n"
-	pins, err := ReadPins(data.Source{Name: "kit.yml", Text: []byte(text)})
+func TestKitYmlOfTheFirstShapeIsWrittenAnewByTheLock(t *testing.T) {
+	d := desk(t)
+	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.11.0\n"), 0o644)
+	r, err := Open(ctx, d)
+	var first *sources.FirstShape
+	if !errors.As(err, &first) || r.Rewritten != first.Text || len(r.Pins) != 1 {
+		t.Fatalf("Open of kit.yml's first shape = %+v, %v; want the error, and the pins read from the new lines", r, err)
+	}
+	p, err := Relock(ctx, d, r, false)
 	if err != nil {
-		t.Fatalf("ReadPins gave the error %v", err)
+		t.Fatal(err)
 	}
-	if len(pins) != 2 || pins[0].Name != "mine" || pins[0].Version != "2.0" || pins[0].Entry == nil ||
-		pins[0].Entry.GitHub != "me/mine" || pins[1] != (Pin{Name: "shellcheck", Version: "0.11.0"}) {
-		t.Errorf("ReadPins = %+v", pins)
+	doc, _ := p.Doc(ctx)
+	if doc.Steps[0].Does != "write kit.yml" || doc.Steps[0].Detail[0] != "writes each pin with its source, the shape kit.yml takes now" {
+		t.Errorf("the lock's first step is %+v", doc.Steps[0])
 	}
-}
-
-func TestReadPinsRefusesAVersionThatIsANumber(t *testing.T) {
-	// YAML reads 1.10 as the number 1.1, so a version must be a string: "1.10".
-	_, err := ReadPins(data.Source{Name: "kit.yml", Text: []byte("tools:\n  shellcheck: 1.10\n")})
-	if err == nil || !strings.HasPrefix(err.Error(), "kit.yml:2: tools.shellcheck: ") {
-		t.Errorf("ReadPins gave the error %v; want one at kit.yml:2", err)
+	apply(t, d, p)
+	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource+"tools:\n  - kit:shellcheck@0.11.0\n" {
+		t.Errorf("kit.yml holds %q", yml)
 	}
-}
-
-func TestReadPinsOfNoFileIsNoPins(t *testing.T) {
-	if pins, err := ReadPins(data.Source{Name: "kit.yml"}); pins != nil || err != nil {
-		t.Errorf("ReadPins of nothing = %v, %v; want no pins", pins, err)
+	if found := check(t, open(t, d)); len(found) != 0 {
+		t.Errorf("after the lock, the check finds %+v", found)
 	}
-	if pins, err := ReadPins(data.Source{Name: "kit.yml", Text: []byte("# nothing yet\n")}); pins != nil || err != nil {
-		t.Errorf("ReadPins of a comment = %v, %v; want no pins", pins, err)
+	d.Files.Write("/r/kit.yml", []byte("tools:\n  mine:\n    version: \"1\"\n    github: me/mine\n"), 0o644)
+	if _, err := Open(ctx, d); err == nil || errors.As(err, &first) {
+		t.Errorf("Open of a first shape whose new lines do not read gave %v", err)
 	}
 }
 
 func TestPinWritesTheVersionAndKeepsTheRest(t *testing.T) {
-	text := "# the repository's kit\ntools:\n  shellcheck: 0.10.0 # older\n  mine:\n    version: \"1\"\n    github: me/mine\n"
-	got, err := Repin(text, "shellcheck", "0.11.0")
+	text := "# the repository's kit\n" + kitSource + "tools:\n  - kit:shellcheck@0.10.0 # older\n  - {pin: kit:lychee@1, install: x}\n"
+	got, err := Repin(text, pinOf(t, "kit:shellcheck@0.11.0"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "# the repository's kit\n") || !strings.Contains(got, "shellcheck: 0.11.0") ||
-		!strings.Contains(got, "github: me/mine") {
-		t.Errorf("Pin gave %q", got)
+	if !strings.Contains(got, "# the repository's kit\n") || !strings.Contains(got, "- kit:shellcheck@0.11.0 # older") ||
+		strings.Contains(got, "0.10.0") {
+		t.Errorf("Repin gave %q", got)
 	}
-	if got, _ = Repin(got, "mine", "2"); !strings.Contains(got, "version: \"2\"") {
-		t.Errorf("Pin of an entry of the repository's own gave %q; want its version 2", got)
+	if got, _ = Repin(got, pinOf(t, "kit:lychee@2")); !strings.Contains(got, "{pin: 'kit:lychee@2', install: x}") {
+		t.Errorf("Repin of a pin with its install gave %q", got)
 	}
-	if got, _ = Repin("tools:\n  mine:\n    github: me/mine\n", "mine", "2"); !strings.Contains(got, "version: \"2\"") {
-		t.Errorf("Pin of an entry with no version gave %q; want its version 2", got)
+	if got, _ = Repin(kitSource, pinOf(t, "kit:lychee@0.24.2")); got != kitSource+"tools:\n  - kit:lychee@0.24.2\n" {
+		t.Errorf("Repin into a file with no tools: gave %q", got)
 	}
-	if got, _ = Repin("", "lychee", "0.24.2"); got != "tools:\n  lychee: 0.24.2\n" {
-		t.Errorf("Pin into no file gave %q", got)
+	if got, _ = Repin("", pinOf(t, "kit:lychee@0.24.2")); got != "tools:\n  - kit:lychee@0.24.2\n" {
+		t.Errorf("Repin into no file gave %q", got)
 	}
-	if got, _ = Repin("other: 1\n", "lychee", "0.24.2"); !strings.Contains(got, "tools:\n  lychee: 0.24.2\n") {
-		t.Errorf("Pin into a file with no tools: gave %q", got)
+	if got, _ = Repin("tools:\n  - {install: x}\n", pinOf(t, "kit:lychee@2")); got != "tools:\n  - {install: x}\n  - kit:lychee@2\n" {
+		t.Errorf("Repin by an item that names no pin gave %q", got)
 	}
-	if _, err := Repin("[a, b]\n", "lychee", "1"); err == nil {
-		t.Error("Pin into a file that is not a mapping gave no error")
+	if got, _ = Repin("tools:\n  - kit:shellcheck@1\n", pinOf(t, "kit:lychee@2")); got != "tools:\n  - kit:shellcheck@1\n  - kit:lychee@2\n" {
+		t.Errorf("Repin of another tool gave %q", got)
 	}
-	if _, err := Repin("tools: [a]\n", "lychee", "1"); err == nil {
-		t.Error("Pin into tools: that is not a mapping gave no error")
-	}
-	if _, err := Repin("a: [\n", "lychee", "1"); err == nil {
-		t.Error("Pin into YAML that does not parse gave no error")
+	for _, text := range []string{"[a, b]\n", "tools: {a: 1}\n", "a: [\n"} {
+		if _, err := Repin(text, pinOf(t, "kit:lychee@1")); err == nil {
+			t.Errorf("Repin into %q gave no error", text)
+		}
 	}
 }
 
 func TestResolveRecordsBothDigestsForEveryPlatform(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	got, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", e, false)
+	got, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false)
 	if err != nil {
 		t.Fatalf("Resolve gave the error %v", err)
 	}
-	if got.Version != "0.11.0" || len(got.Files) != 4 || !reflect.DeepEqual(got.Entry, e) {
+	if got.Pin != "kit:shellcheck@0.11.0" || got.Version != "0.11.0" || len(got.Files) != 4 ||
+		!reflect.DeepEqual(got.Entry, e.At("0.11.0")) || got.Source.Kind != "kit" {
 		t.Fatalf("Resolve = %+v", got)
 	}
 	file := got.Files["linux/amd64"]
-	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.amd64.tar.gz")
-	want := LockedFile{URL: url, Digest: sha(f.files[url]), Program: "shellcheck-v0.11.0/shellcheck",
-		ProgramDigest: sha([]byte("shellcheck 0.11.0 for linux/amd64")), Confirmed: []string{"github"}}
+	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.x86_64.tar.gz")
+	want := LockedFile{URL: url, Digest: sha(f.files[url]), Programs: map[string]LockedProgram{"shellcheck": {
+		Path: "shellcheck-v0.11.0/shellcheck", Digest: sha([]byte("shellcheck 0.11.0 for linux/amd64"))}}, Confirmed: []string{"github"}}
 	if !reflect.DeepEqual(file, want) {
 		t.Errorf("Resolve gave for linux/amd64 %+v; want %+v", file, want)
 	}
@@ -250,21 +237,21 @@ func TestResolveRecordsBothDigestsForEveryPlatform(t *testing.T) {
 func TestResolveRefusesADownloadGitHubsDigestDisagreesWith(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.darwin.arm64.tar.gz")
+	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.darwin.aarch64.tar.gz")
 	f.digests[url] = sha([]byte("something else"))
-	_, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", e, false)
-	if err == nil || !strings.Contains(err.Error(), "shellcheck-v0.11.0.darwin.arm64.tar.gz") ||
+	_, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false)
+	if err == nil || !strings.Contains(err.Error(), "shellcheck-v0.11.0.darwin.aarch64.tar.gz") ||
 		!strings.Contains(err.Error(), "GitHub keeps "+f.digests[url]) {
 		t.Errorf("Resolve gave the error %v; want one that names the file and both digests", err)
 	}
 }
 
 // lychee is an entry that names a file of checksums, as lychee's does, with each file's checksum in the forge.
-func lychee(t *testing.T, f *forge, wrong bool) Entry {
+func lychee(t *testing.T, f *forge, wrong bool) sources.Template {
 	t.Helper()
-	e := Entry{GitHub: "lycheeverse/lychee", Tag: "lychee-v{version}", Program: "{dir}/lychee", Checksums: "{file}.sha256",
-		Files: map[Platform]string{}}
-	for _, p := range Platforms {
+	e := sources.Template{GitHub: "lycheeverse/lychee", Tag: "lychee-v{version}", Program: "{dir}/lychee", Checksums: "{file}.sha256",
+		Files: map[sources.Platform]string{}}
+	for _, p := range sources.Platforms {
 		name := "lychee-" + strings.ReplaceAll(string(p), "/", "-") + ".zip"
 		e.Files[p] = name
 		body := zipped(t, map[string]string{"lychee-" + strings.ReplaceAll(string(p), "/", "-") + "/lychee": "lychee for " + string(p)})
@@ -280,19 +267,19 @@ func lychee(t *testing.T, f *forge, wrong bool) Entry {
 
 func TestResolveTakesThePublishedChecksum(t *testing.T) {
 	f := newForge()
-	got, err := Resolve(ctx, f, f, "lychee", "0.24.2", lychee(t, f, false), false)
+	got, err := resolveKit(t, f, f, "kit:lychee@0.24.2", lychee(t, f, false), false)
 	if err != nil {
 		t.Fatalf("Resolve gave the error %v", err)
 	}
 	if file := got.Files["darwin/arm64"]; !reflect.DeepEqual(file.Confirmed, []string{"published"}) ||
-		file.Program != "lychee-darwin-arm64/lychee" {
+		file.Programs["lychee"].Path != "lychee-darwin-arm64/lychee" {
 		t.Errorf("Resolve gave for darwin/arm64 %+v; want it confirmed by the published checksum", file)
 	}
 }
 
 func TestResolveRefusesADownloadThePublishedChecksumDisagreesWith(t *testing.T) {
 	f := newForge()
-	_, err := Resolve(ctx, f, f, "lychee", "0.24.2", lychee(t, f, true), false)
+	_, err := resolveKit(t, f, f, "kit:lychee@0.24.2", lychee(t, f, true), false)
 	if err == nil || !strings.Contains(err.Error(), "lychee publishes sha256:0000") {
 		t.Errorf("Resolve gave the error %v; want one that says what lychee publishes", err)
 	}
@@ -301,15 +288,15 @@ func TestResolveRefusesADownloadThePublishedChecksumDisagreesWith(t *testing.T) 
 func TestResolveRefusesAChecksumFileThatNamesNoChecksum(t *testing.T) {
 	f := newForge()
 	e := lychee(t, f, false)
-	for _, p := range Platforms {
+	for _, p := range sources.Platforms {
 		f.files[address(e.GitHub, "lychee-v0.24.2", e.Files[p]+".sha256")] = []byte("no checksum here\n")
 	}
-	if _, err := Resolve(ctx, f, f, "lychee", "0.24.2", e, false); err == nil || !strings.Contains(err.Error(), "holds no checksum") {
+	if _, err := resolveKit(t, f, f, "kit:lychee@0.24.2", e, false); err == nil || !strings.Contains(err.Error(), "holds no checksum") {
 		t.Errorf("Resolve gave the error %v; want one that says the file holds no checksum", err)
 	}
 	f.files[address(e.GitHub, "lychee-v0.24.2", e.Files["darwin/arm64"]+".sha256")] = nil
 	delete(f.files, address(e.GitHub, "lychee-v0.24.2", e.Files["darwin/arm64"]+".sha256"))
-	if _, err := Resolve(ctx, f, f, "lychee", "0.24.2", e, false); err == nil || !strings.Contains(err.Error(), ".sha256") {
+	if _, err := resolveKit(t, f, f, "kit:lychee@0.24.2", e, false); err == nil || !strings.Contains(err.Error(), ".sha256") {
 		t.Errorf("Resolve gave the error %v; want one that names the missing checksum file", err)
 	}
 }
@@ -317,11 +304,11 @@ func TestResolveRefusesAChecksumFileThatNamesNoChecksum(t *testing.T) {
 func TestResolveRefusesADigestNothingConfirms(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.10.0", false)
-	_, err := Resolve(ctx, f, f, "shellcheck", "0.10.0", e, false)
+	_, err := resolveKit(t, f, f, "kit:shellcheck@0.10.0", e, false)
 	if err == nil || !strings.Contains(err.Error(), "nothing confirms") || !strings.Contains(err.Error(), "--unconfirmed") {
 		t.Errorf("Resolve gave the error %v; want one that says nothing confirms it, and names --unconfirmed", err)
 	}
-	got, err := Resolve(ctx, f, f, "shellcheck", "0.10.0", e, true)
+	got, err := resolveKit(t, f, f, "kit:shellcheck@0.10.0", e, true)
 	if err != nil || len(got.Files["linux/arm64"].Confirmed) != 0 {
 		t.Errorf("Resolve with unconfirmed = %+v, %v; want the file pinned, confirmed by nothing", got.Files["linux/arm64"], err)
 	}
@@ -331,22 +318,35 @@ func TestResolveRefusesAnArchiveWithoutTheProgram(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
 	e.Program = "elsewhere/shellcheck"
-	_, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", e, false)
+	_, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false)
 	if err == nil || !strings.Contains(err.Error(), "holds no elsewhere/shellcheck") {
 		t.Errorf("Resolve gave the error %v; want one that names the path", err)
+	}
+	for _, name := range []string{"..", ".hidden", "a b"} {
+		e.Program = "shellcheck-v0.11.0/" + name
+		if _, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false); err == nil || !strings.Contains(err.Error(), "is no name for a program") {
+			t.Errorf("Resolve of a program named %q gave %v; want it refused", name, err)
+		}
+	}
+	e.Program = "shellcheck-v0.11.0/shellcheck"
+	entry := e.At("0.11.0")
+	delete(entry.Files, "linux/arm64")
+	if _, err := Resolve(ctx, f, f, pinOf(t, "kit:shellcheck@0.11.0"), sources.Read{}, entry, false); err == nil ||
+		!strings.Contains(err.Error(), "for linux/arm64: the source gives no file for it") {
+		t.Errorf("Resolve of an entry with no file for a platform gave %v", err)
 	}
 }
 
 func TestResolveSaysWhatTheForgeSays(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	if _, err := Resolve(ctx, f, f, "shellcheck", "9.9.9", e, false); err == nil || !strings.Contains(err.Error(), "has no release v9.9.9") {
+	if _, err := resolveKit(t, f, f, "kit:shellcheck@9.9.9", e, false); err == nil || !strings.Contains(err.Error(), "has no release v9.9.9") {
 		t.Errorf("Resolve of a version with no release gave %v", err)
 	}
-	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.arm64.tar.gz")
+	url := address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.aarch64.tar.gz")
 	f.files[url] = []byte("not gzip")
 	f.digests[url] = sha(f.files[url])
-	if _, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", e, false); err == nil {
+	if _, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false); err == nil {
 		t.Error("Resolve of a file that is no archive gave no error")
 	}
 }
@@ -360,7 +360,7 @@ func (failingDownloads) Get(context.Context, string, int64) ([]byte, error) {
 func TestResolveSaysADownloadThatFails(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	if _, err := Resolve(ctx, f, failingDownloads{}, "shellcheck", "0.11.0", e, false); err == nil || !strings.Contains(err.Error(), "offline") {
+	if _, err := resolveKit(t, f, failingDownloads{}, "kit:shellcheck@0.11.0", e, false); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Errorf("Resolve gave %v; want offline", err)
 	}
 }
@@ -396,11 +396,11 @@ func TestArchiveReadsTarGzAndZip(t *testing.T) {
 
 func TestResolveReadsTheReleaseOnce(t *testing.T) {
 	f := newForge()
-	if _, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", shellcheck(t, f, "0.11.0", true), false); err != nil || f.asked != 1 {
+	if _, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", shellcheck(t, f, "0.11.0", true), false); err != nil || f.asked != 1 {
 		t.Errorf("Resolve read the release %d times, and gave %v; want once", f.asked, err)
 	}
 	f = newForge()
-	if _, err := Resolve(ctx, f, f, "lychee", "0.24.2", lychee(t, f, false), false); err != nil || f.asked != 1 {
+	if _, err := resolveKit(t, f, f, "kit:lychee@0.24.2", lychee(t, f, false), false); err != nil || f.asked != 1 {
 		t.Errorf("Resolve with checksums read the release %d times, and gave %v; want once", f.asked, err)
 	}
 }
@@ -408,8 +408,8 @@ func TestResolveReadsTheReleaseOnce(t *testing.T) {
 func TestResolveRefusesAFileTheReleaseDoesNotHold(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	delete(f.files, address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.arm64.tar.gz"))
-	_, err := Resolve(ctx, f, f, "shellcheck", "0.11.0", e, false)
+	delete(f.files, address("koalaman/shellcheck", "v0.11.0", "shellcheck-v0.11.0.linux.aarch64.tar.gz"))
+	_, err := resolveKit(t, f, f, "kit:shellcheck@0.11.0", e, false)
 	if err == nil || !strings.Contains(err.Error(), "for linux/arm64: github: koalaman/shellcheck v0.11.0 has no file") {
 		t.Errorf("Resolve gave %v; want the file it lacks named", err)
 	}
@@ -430,7 +430,7 @@ func (e elsewhere) Assets(ctx context.Context, repo, tag string) (map[string]por
 func TestResolveRefusesAnAddressThatIsNoFileOfTheRelease(t *testing.T) {
 	f := newForge()
 	e := shellcheck(t, f, "0.11.0", true)
-	_, err := Resolve(ctx, elsewhere{f}, f, "shellcheck", "0.11.0", e, false)
+	_, err := resolveKit(t, elsewhere{f}, f, "kit:shellcheck@0.11.0", e, false)
 	if err == nil || !strings.Contains(err.Error(), "https://example.com/") || !strings.Contains(err.Error(), "not that of a file of the release") {
 		t.Errorf("Resolve gave %v; want the address refused", err)
 	}
@@ -455,42 +455,49 @@ func TestResolveTakesAFileOfChecksumsTheReleaseShares(t *testing.T) {
 	e := lychee(t, f, false)
 	e.Checksums = "checksums-{version}.txt"
 	var sums []string
-	for _, p := range Platforms {
+	for _, p := range sources.Platforms {
 		sums = append(sums, strings.TrimPrefix(sha(f.files[address(e.GitHub, "lychee-v0.24.2", e.Files[p])]), "sha256:")+" *"+e.Files[p])
 	}
 	f.release(e.GitHub, "lychee-v0.24.2", "checksums-0.24.2.txt", []byte(strings.Join(sums, "\n")+"\n"), false)
-	got, err := Resolve(ctx, f, f, "lychee", "0.24.2", e, false)
+	got, err := resolveKit(t, f, f, "kit:lychee@0.24.2", e, false)
 	if err != nil || !reflect.DeepEqual(got.Files["linux/amd64"].Confirmed, []string{"published"}) {
 		t.Errorf("Resolve = %+v, %v; want each file confirmed by the release's one file of checksums", got.Files["linux/amd64"], err)
 	}
 	// A line with no name, in a file the release shares, says nothing of which file it is the checksum of.
 	f.files[address(e.GitHub, "lychee-v0.24.2", "checksums-0.24.2.txt")] = []byte(strings.Fields(sums[0])[0] + "\n")
-	if _, err := Resolve(ctx, f, f, "lychee", "0.24.2", e, false); err == nil || !strings.Contains(err.Error(), "holds no checksum") {
+	if _, err := resolveKit(t, f, f, "kit:lychee@0.24.2", e, false); err == nil || !strings.Contains(err.Error(), "holds no checksum") {
 		t.Errorf("Resolve of a shared file of checksums whose line names no file gave %v", err)
 	}
-	if err := data.Decode(data.Source{Name: "kit.yml", Text: []byte("tools:\n  lychee:\n    version: \"1\"\n    github: o/r\n" +
-		"    tag: v{version}\n    files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n" +
-		"    program: p\n    checksums: checksums.txt\n")}, "kit", &struct{}{}); err != nil {
+	if err := data.Decode(data.Source{Name: "kit.yml", Text: []byte("sources:\n  mine:\n    kind: github\n    entries:\n" +
+		"      o/r:\n        tag: v{version}\n" +
+		"        files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n" +
+		"        program: p\n        checksums: checksums.txt\n")}, "kit", &struct{}{}); err != nil {
 		t.Errorf("kit.yml with a file of checksums the release shares gave %v", err)
+	}
+	if err := data.Decode(data.Source{Name: "kit.yml", Text: []byte("sources:\n  mine:\n    kind: github\n    entries:\n" +
+		"      o/r:\n        tag: v{version}\n" +
+		"        files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n" +
+		"        program: p\n        checksums: ../../other/r/x.txt\n")}, "kit", &struct{}{}); err == nil {
+		t.Error("kit.yml took a file of checksums named by a path, which could lead out of the release")
 	}
 }
 
 func TestResolveRefusesMoreThanKitTakes(t *testing.T) {
 	for _, c := range []struct {
 		limit *int64
-		entry func(*testing.T, *forge) Entry
-		name  string
+		entry func(*testing.T, *forge) sources.Template
+		pin   string
 	}{
-		{&fileLimit, func(t *testing.T, f *forge) Entry { return shellcheck(t, f, "0.11.0", true) }, "shellcheck"},
-		{&checksumLimit, func(t *testing.T, f *forge) Entry { return lychee(t, f, false) }, "lychee"},
+		{&fileLimit, func(t *testing.T, f *forge) sources.Template { return shellcheck(t, f, "0.11.0", true) }, "kit:shellcheck@0.11.0"},
+		{&checksumLimit, func(t *testing.T, f *forge) sources.Template { return lychee(t, f, false) }, "kit:lychee@0.24.2"},
 	} {
 		was := *c.limit
 		*c.limit = 10
 		f := newForge()
-		_, err := Resolve(ctx, f, f, c.name, map[string]string{"shellcheck": "0.11.0", "lychee": "0.24.2"}[c.name], c.entry(t, f), false)
+		_, err := resolveKit(t, f, f, c.pin, c.entry(t, f), false)
 		*c.limit = was
 		if err == nil || !strings.Contains(err.Error(), "holds more than 10 bytes") {
-			t.Errorf("Resolve of %s past the limit gave %v; want it refused", c.name, err)
+			t.Errorf("Resolve of %s past the limit gave %v; want it refused", c.pin, err)
 		}
 	}
 }
@@ -560,5 +567,21 @@ func TestArchiveTakesAProgramThatIsAFileAlone(t *testing.T) {
 	if _, err := extract("a.tar.gz", tgz(t, map[string]string{"d/p": "four"}), "d/p"); err == nil ||
 		!strings.Contains(err.Error(), "more than 3 bytes") {
 		t.Errorf("extract of a program past the limit gave %v", err)
+	}
+}
+
+func TestResolveTakesAFileOfChecksumsOnlyFromTheRelease(t *testing.T) {
+	// A file of checksums confirms a download only where the release holds it, as the file it confirms is: one from
+	// anywhere else confirms whatever its maker likes.
+	f := newForge()
+	p := pinOf(t, "kit:lychee@0.24.2")
+	e := lychee(t, f, false).At(p.Version)
+	file := e.Files["linux/amd64"]
+	f.files["https://example.com/sums.sha256"] = f.files[file.Checksums]
+	file.Checksums = "https://example.com/sums.sha256"
+	e.Files["linux/amd64"] = file
+	_, err := Resolve(ctx, f, f, p, sources.Read{Kind: "kit"}, e, false)
+	if err == nil || !strings.Contains(err.Error(), "for linux/amd64: the file of checksums https://example.com/sums.sha256 is no file of lycheeverse/lychee lychee-v0.24.2") {
+		t.Errorf("Resolve gave %v; want the file of checksums refused", err)
 	}
 }
