@@ -214,7 +214,8 @@ func TestNothingToWorkFromOffersTheTwoFixes(t *testing.T) {
 	d := bare(t)
 	found, _, _ := CheckAll(ctx, d, open(t, d))
 	if len(found) != 1 || found[0].What != "kit has nothing to work from: no kit.yml, and no tool manager" ||
-		!strings.Contains(found[0].Fix, "kit tools add") || !strings.Contains(found[0].Fix, "its lock") {
+		!strings.Contains(found[0].Fix, "sources: {kit: {kind: kit}}") || !strings.Contains(found[0].Fix, "kit tools add kit:shellcheck") ||
+		!strings.Contains(found[0].Fix, "its lock") {
 		t.Errorf("CheckAll = %+v", found)
 	}
 }

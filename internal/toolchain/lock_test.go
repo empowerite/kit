@@ -81,7 +81,7 @@ func TestLockJSONIsStable(t *testing.T) {
 
 func TestReadLockSaysTheLineOfWhatIsWrong(t *testing.T) {
 	_, err := ReadLock([]byte("{\n  \"version\": 2,\n  \"pins\": {\n    \"kit:x\": {\"version\": 1}\n  }\n}\n"))
-	if err == nil || !strings.HasPrefix(err.Error(), "kit.lock:4: ") {
+	if err == nil || !strings.HasPrefix(err.Error(), "kit.lock:4: ") || !strings.HasSuffix(err.Error(), ": kit tools lock makes it again") {
 		t.Errorf("ReadLock gave the error %v; want one at kit.lock:4", err)
 	}
 	if lock, err := ReadLock(nil); err != nil || lock.Version != 2 || len(lock.Pins) != 0 {
@@ -228,5 +228,17 @@ func TestCheckLockFindsTwoPinsOfOneProgram(t *testing.T) {
 	if err := oneEach(lock); err == nil || err.Error() != "the program shellcheck is both kit:other's and kit:shellcheck's: "+
 		"kit links each program in .kit/bin by its name, so one name is one pin's" {
 		t.Errorf("oneEach gave %v", err)
+	}
+	// A file system that does not tell case apart, as macOS's, takes Shellcheck for shellcheck.
+	other := lock.Pins["kit:shellcheck"]
+	other.Files = map[sources.Platform]LockedFile{"linux/amd64": {Programs: map[string]LockedProgram{"Shellcheck": {}}}}
+	lock.Pins["kit:other"] = other
+	if err := oneEach(lock); err == nil || !strings.HasPrefix(err.Error(), "the programs Shellcheck, of kit:other, and shellcheck, of kit:shellcheck, "+
+		"are one name where case is not told apart") {
+		t.Errorf("oneEach of names apart only by case gave %v", err)
+	}
+	one := Locked{Files: map[sources.Platform]LockedFile{"linux/amd64": {Programs: map[string]LockedProgram{"a": {}, "A": {}}}}}
+	if err := oneEach(Lock{Pins: map[string]Locked{"kit:one": one}}); err == nil || !strings.HasPrefix(err.Error(), "the programs A, of kit:one, and a, of kit:one,") {
+		t.Errorf("oneEach of one pin's names apart only by case gave %v", err)
 	}
 }

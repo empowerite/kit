@@ -603,3 +603,29 @@ func TestNothingRunsOrFetchesAProgramTwoPinsName(t *testing.T) {
 		t.Errorf("Path gave %v; want %q", err, want)
 	}
 }
+
+func TestNothingFetchesOrRunsFromALockOfTheFirstShape(t *testing.T) {
+	// A kit.yml written anew by hand leaves kit.lock of its first shape: kit must neither take a link out nor run
+	// whatever the PATH holds.
+	d := pinned(t)
+	hydrate(t, d)
+	d.Files.Write("/r/kit.lock", []byte(`{"tools": {"shellcheck": {"version": "0.11.0"}}}`), 0o644)
+	want := "kit.lock at /r is of its first shape, keyed by tools' names: kit tools lock makes it again"
+	if _, err := Fetch(ctx, d, open(t, d)); err == nil || err.Error() != want {
+		t.Errorf("Fetch gave %v; want %q", err, want)
+	}
+	if err := Exec(ctx, d, open(t, d), []string{"shellcheck"}, nil); err == nil || err.Error() != want {
+		t.Errorf("Exec gave %v; want %q", err, want)
+	}
+}
+
+func TestPathSaysAProgramTheLockHoldsForAnotherPlatformOnly(t *testing.T) {
+	d := pinned(t)
+	lock := open(t, d).Lock
+	delete(lock.Pins["kit:shellcheck"].Files["linux/amd64"].Programs, "shellcheck")
+	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
+	want := "kit.lock holds no program shellcheck of kit:shellcheck for linux/amd64"
+	if _, err := Path(ctx, d, open(t, d), "shellcheck"); err == nil || err.Error() != want {
+		t.Errorf("Path gave %v; want %q", err, want)
+	}
+}

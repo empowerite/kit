@@ -75,6 +75,10 @@ func ReadLock(text []byte) (Lock, error) {
 	}
 	var checked any
 	if err := data.Decode(data.Source{Name: "kit.lock", Text: text}, "lock", &checked); err != nil {
+		var at *data.Error
+		if errors.As(err, &at) {
+			at.Message += ": kit tools lock makes it again"
+		}
 		return lock, err
 	}
 	err := json.Unmarshal(text, &lock)
@@ -151,9 +155,11 @@ func CheckLock(ctx context.Context, open map[string]sources.Source, pins []sourc
 	return found, nil
 }
 
-// clashes says each program's name that more than one pin of a lock holds, on any platform.
+// clashes says each program's name that more than one pin of a lock holds, on any platform, and each two names that
+// differ in case alone, which a file system that does not tell case apart, as macOS's, takes for one.
 func clashes(lock Lock) []string {
-	holders := map[string][]string{}
+	type held struct{ name, key string }
+	holders := map[string][]held{}
 	for _, key := range slices.Sorted(maps.Keys(lock.Pins)) {
 		names := map[string]bool{}
 		for _, f := range lock.Pins[key].Files {
@@ -161,14 +167,27 @@ func clashes(lock Lock) []string {
 				names[name] = true
 			}
 		}
-		for name := range names {
-			holders[name] = append(holders[name], key)
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			folded := strings.ToLower(name)
+			holders[folded] = append(holders[folded], held{name, key})
 		}
 	}
 	var said []string
-	for _, name := range slices.Sorted(maps.Keys(holders)) {
-		if keys := holders[name]; len(keys) > 1 {
-			said = append(said, fmt.Sprintf("the program %s is both %s's", name, strings.Join(keys, "'s and ")))
+	for _, folded := range slices.Sorted(maps.Keys(holders)) {
+		each := holders[folded]
+		if len(each) < 2 {
+			continue
+		}
+		slices.SortFunc(each, func(a, b held) int { return strings.Compare(a.name+" "+a.key, b.name+" "+b.key) })
+		var keys, spelt []string
+		for _, h := range each {
+			keys, spelt = append(keys, h.key), append(spelt, h.name+", of "+h.key+",")
+		}
+		if slices.IndexFunc(each, func(h held) bool { return h.name != each[0].name }) < 0 {
+			said = append(said, fmt.Sprintf("the program %s is both %s's", each[0].name, strings.Join(keys, "'s and ")))
+		} else {
+			said = append(said, fmt.Sprintf("the programs %s are one name where case is not told apart",
+				strings.Join(spelt, " and ")))
 		}
 	}
 	return said

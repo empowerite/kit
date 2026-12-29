@@ -77,8 +77,13 @@ func ReadConfigs(src data.Source) ([]Config, []Pin, error) {
 		if len(doc.Content) == 0 {
 			return nil, nil, nil
 		}
-		if tools := valueOf(doc.Content[0], "tools"); tools != nil && tools.Kind == yaml.MappingNode {
-			return nil, nil, firstShape(src.Name, &doc)
+		if at := keyOf(doc.Content[0], "tools"); at >= 0 && doc.Content[0].Content[at+1].Kind == yaml.MappingNode {
+			if keyOf(doc.Content[0], "sources") >= 0 {
+				return nil, nil, &data.Error{File: src.Name, Line: doc.Content[0].Content[at].Line, Message: "tools: maps names to " +
+					"versions, and sources: is in kit.yml already: write tools: as a list of pins, each naming one of its " +
+					"sources, as - kit:shellcheck@0.11.0"}
+			}
+			return nil, nil, firstShape(src.Name, &doc, at)
 		}
 	}
 	var file struct {
@@ -143,18 +148,25 @@ func (e *FirstShape) Error() string {
 		"kit tools lock writes it so:\n\n  " + strings.ReplaceAll(strings.TrimSuffix(e.Text, "\n"), "\n", "\n  ")
 }
 
-// firstShape gives the error of a kit.yml of the first shape, with its text written anew.
-func firstShape(file string, doc *yaml.Node) error {
+// firstShape gives the error of a kit.yml of the first shape, whose key tools: is at that index of its mapping, with
+// its text written anew. Each pin keeps the comments of the tool it was. A source of the kind github holds one entry
+// for each repository, so a second tool of one repository takes a source of its own: github-2, and so on.
+func firstShape(file string, doc *yaml.Node, at int) error {
 	top := doc.Content[0]
-	at := slices.IndexFunc(top.Content, func(n *yaml.Node) bool { return n.Value == "tools" })
 	tools := top.Content[at+1]
 	list := &yaml.Node{Kind: yaml.SequenceNode}
 	kit := false
-	entries := &yaml.Node{Kind: yaml.MappingNode}
+	var held []*yaml.Node // the entries of each source of the kind github, in order: github, github-2, ...
 	for i := 0; i+1 < len(tools.Content); i += 2 {
-		name, v := tools.Content[i].Value, tools.Content[i+1]
+		key, v := tools.Content[i], tools.Content[i+1]
+		pin := func(text string) {
+			item := scalar(text)
+			item.HeadComment, item.LineComment = key.HeadComment, key.LineComment+v.LineComment
+			item.FootComment = key.FootComment + v.FootComment
+			list.Content = append(list.Content, item)
+		}
 		if v.Kind != yaml.MappingNode {
-			list.Content = append(list.Content, scalar("kit:"+name+"@"+v.Value))
+			pin("kit:" + key.Value + "@" + v.Value)
 			kit = true
 			continue
 		}
@@ -170,15 +182,19 @@ func firstShape(file string, doc *yaml.Node) error {
 				entry.Content = append(entry.Content, key, value)
 			}
 		}
-		entries.Content = append(entries.Content, scalar(repo), entry)
-		list.Content = append(list.Content, scalar("github:"+repo+"@"+version))
+		n := slices.IndexFunc(held, func(entries *yaml.Node) bool { return keyOf(entries, repo) < 0 })
+		if n < 0 {
+			n, held = len(held), append(held, &yaml.Node{Kind: yaml.MappingNode})
+		}
+		held[n].Content = append(held[n].Content, scalar(repo), entry)
+		pin(githubSource(n) + ":" + repo + "@" + version)
 	}
 	sources := &yaml.Node{Kind: yaml.MappingNode}
 	if kit {
 		sources.Content = append(sources.Content, scalar("kit"), mapping("kind", scalar("kit")))
 	}
-	if len(entries.Content) > 0 {
-		sources.Content = append(sources.Content, scalar("github"), mapping("kind", scalar("github"), "entries", entries))
+	for n, entries := range held {
+		sources.Content = append(sources.Content, scalar(githubSource(n)), mapping("kind", scalar("github"), "entries", entries))
 	}
 	key := scalar("sources")
 	key.HeadComment, top.Content[at].HeadComment = top.Content[at].HeadComment, ""
@@ -192,6 +208,29 @@ func firstShape(file string, doc *yaml.Node) error {
 	return &FirstShape{file, b.String()}
 }
 
+// githubSource names the source of the kind github that a kit.yml of the first shape writes anew takes its nth
+// repository's entry to, from 0: github, then github-2, and so on.
+func githubSource(n int) string {
+	if n == 0 {
+		return "github"
+	}
+	return fmt.Sprintf("github-%d", n+1)
+}
+
+// keyOf gives the index of a mapping's key, or -1 where the mapping has no such key or is no mapping. Only keys are
+// matched, and never a value that reads the same.
+func keyOf(n *yaml.Node, key string) int {
+	if n.Kind != yaml.MappingNode {
+		return -1
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return i
+		}
+	}
+	return -1
+}
+
 // scalar gives a node of one value.
 func scalar(value string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Value: value} }
 
@@ -202,19 +241,6 @@ func mapping(pairs ...any) *yaml.Node {
 		m.Content = append(m.Content, scalar(pairs[i].(string)), pairs[i+1].(*yaml.Node))
 	}
 	return m
-}
-
-// valueOf gives the value of a mapping's key, or nil where the mapping has no such key or is no mapping.
-func valueOf(n *yaml.Node, key string) *yaml.Node {
-	if n.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i].Value == key {
-			return n.Content[i+1]
-		}
-	}
-	return nil
 }
 
 // Read is what a source held of a tool when kit read it, as the lock records it: the source's kind, where the kind

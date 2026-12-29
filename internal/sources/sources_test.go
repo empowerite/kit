@@ -261,3 +261,42 @@ func TestOpenRefusesAKindItDoesNotKnow(t *testing.T) {
 		}
 	}
 }
+
+func TestTheFirstShapesNewLinesKeepItsComments(t *testing.T) {
+	_, _, err := ReadConfigs(yml("tools:\n  # lints bin/\n  shellcheck: 0.11.0 # pinned for #12\n  mine: # our own\n" +
+		"    version: \"2.0\"\n    github: me/mine\n    tag: v{version}\n    program: mine\n" +
+		"    files: {darwin/arm64: m.zip, darwin/amd64: m.zip, linux/arm64: m.zip, linux/amd64: m.zip}\n"))
+	var first *FirstShape
+	if !errors.As(err, &first) {
+		t.Fatalf("ReadConfigs of the first shape gave %v", err)
+	}
+	for _, want := range []string{"  # lints bin/\n  - kit:shellcheck@0.11.0 # pinned for #12\n", "  - github:me/mine@2.0 # our own\n"} {
+		if !strings.Contains(first.Text, want) {
+			t.Errorf("the new lines are %q; want %q in them", first.Text, want)
+		}
+	}
+}
+
+func TestTheFirstShapesToolsOfOneRepositoryTakeASourceEach(t *testing.T) {
+	// The first shape gave two programs of one release as two tools; the second takes the second from a source of
+	// its own, since a source holds one entry for each repository.
+	entry := "    github: me/r\n    tag: v{version}\n" +
+		"    files: {darwin/arm64: r.zip, darwin/amd64: r.zip, linux/arm64: r.zip, linux/amd64: r.zip}\n"
+	_, _, err := ReadConfigs(yml("tools:\n  a:\n    version: \"1\"\n    program: a\n" + entry + "  b:\n    version: \"1\"\n    program: b\n" + entry))
+	var first *FirstShape
+	if !errors.As(err, &first) || !strings.HasSuffix(first.Text, "tools:\n  - github:me/r@1\n  - github-2:me/r@1\n") ||
+		!strings.Contains(first.Text, "  github-2:\n    kind: github\n    entries:\n      me/r:\n        program: b\n") {
+		t.Fatalf("ReadConfigs of two tools of one repository gave %v", err)
+	}
+	if _, pins, err := ReadConfigs(yml(first.Text)); err != nil || len(pins) != 2 {
+		t.Errorf("the new lines read as %v, %v", pins, err)
+	}
+}
+
+func TestReadConfigsRefusesToolsOfTheFirstShapeBesideSources(t *testing.T) {
+	_, _, err := ReadConfigs(yml("x: tools\nsources:\n  kit:\n    kind: kit\ntools:\n  shellcheck: 0.11.0\n"))
+	if err == nil || err.Error() != "kit.yml:5: tools: maps names to versions, and sources: is in kit.yml already: "+
+		"write tools: as a list of pins, each naming one of its sources, as - kit:shellcheck@0.11.0" {
+		t.Errorf("ReadConfigs of a kit.yml with sources: and tools: of the first shape gave %v", err)
+	}
+}

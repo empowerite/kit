@@ -89,7 +89,10 @@ func openAt(d Desk, root string) (Repo, error) {
 	r.Configs, r.Pins, err = sources.ReadConfigs(data.Source{Name: "kit.yml", Text: yml})
 	if first := (*sources.FirstShape)(nil); errors.As(err, &first) {
 		shape, r.Rewritten = err, first.Text
-		r.Configs, r.Pins, err = sources.ReadConfigs(data.Source{Name: "kit.yml, as kit tools lock writes it", Text: []byte(first.Text)})
+		r.Configs, r.Pins, err = sources.ReadConfigs(data.Source{Name: "kit.yml, as kit tools lock would write it", Text: []byte(first.Text)})
+		if err != nil {
+			return r, fmt.Errorf("%v\n\nand cannot read back what it would write: %v", shape, err)
+		}
 	}
 	if err != nil {
 		return r, err

@@ -404,7 +404,8 @@ func CheckAll(ctx context.Context, d Desk, r Repo) (found, noted []Finding, err 
 	case len(ms) == 0:
 		found = append(found, Finding{".", "kit has nothing to work from: no kit.yml, and no tool manager",
 			"nothing pins the tools this repository's work runs with",
-			"adopt kit: kit tools add <tool> writes kit.yml and kit.lock; or, with a tool manager in place, set up its lock"})
+			"adopt kit: name a source in kit.yml, as sources: {kit: {kind: kit}}, and kit tools add kit:shellcheck pins a " +
+				"tool of it in kit.yml and kit.lock; or, with a tool manager in place, set up its lock"})
 	}
 	return found, noted, nil
 }

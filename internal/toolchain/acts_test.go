@@ -291,3 +291,14 @@ func TestAddAndLockRefuseTwoPinsOfOneProgram(t *testing.T) {
 		t.Errorf("Relock gave %v; want %q", err, want)
 	}
 }
+
+func TestOpenSaysWhatItWouldWriteOfTheFirstShapeAndCannotReadBack(t *testing.T) {
+	d := desk(t)
+	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: not a version\n"), 0o644)
+	_, err := Open(ctx, d)
+	var first *sources.FirstShape
+	if err == nil || errors.As(err, &first) || !strings.Contains(err.Error(), "kit tools lock writes it so:\n\n  sources:") ||
+		!strings.Contains(err.Error(), "and cannot read back what it would write: kit.yml, as kit tools lock would write it:5: ") {
+		t.Errorf("Open gave %v; want the lines, and why kit cannot read them back", err)
+	}
+}

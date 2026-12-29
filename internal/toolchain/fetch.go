@@ -200,21 +200,35 @@ func lockedFile(d Desk, r Repo, key string) (LockedFile, error) {
 	return f, nil
 }
 
-// programNamed gives the program of that name that the lock holds for the desk's platform.
-func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
+// runnable refuses a lock kit can neither fetch nor run from: one of its first shape, which holds no pin kit reads,
+// and one in which two pins hold a program of one name.
+func runnable(r Repo) error {
 	if r.Lock.Version == 1 {
-		return LockedProgram{}, fmt.Errorf("kit.lock at %s is of its first shape, keyed by tools' names: kit tools lock makes it again", r.Root)
+		return fmt.Errorf("kit.lock at %s is of its first shape, keyed by tools' names: kit tools lock makes it again", r.Root)
 	}
 	if err := oneEach(r.Lock); err != nil {
-		return LockedProgram{}, fmt.Errorf("kit.lock at %s: %w", r.Root, err)
+		return fmt.Errorf("kit.lock at %s: %w", r.Root, err)
 	}
+	return nil
+}
+
+// programNamed gives the program of that name that the lock holds for the desk's platform.
+func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
+	if err := runnable(r); err != nil {
+		return LockedProgram{}, err
+	}
+	platform := sources.Platform(d.Machine.Platform())
 	for _, key := range slices.Sorted(maps.Keys(r.Lock.Pins)) {
 		for _, f := range r.Lock.Pins[key].Files {
 			if _, ok := f.Programs[name]; !ok {
 				continue
 			}
 			f, err := lockedFile(d, r, key)
-			return f.Programs[name], err
+			p, ok := f.Programs[name]
+			if err == nil && !ok {
+				err = fmt.Errorf("kit.lock holds no program %s of %s for %s", name, key, platform)
+			}
+			return p, err
 		}
 	}
 	return LockedProgram{}, fmt.Errorf("kit.lock at %s holds no program %s", r.Root, name)
@@ -228,8 +242,8 @@ func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 	if err := Allowed(ctx, d, r); err != nil {
 		return plan.Plan{}, err
 	}
-	if err := oneEach(r.Lock); err != nil {
-		return plan.Plan{}, fmt.Errorf("kit.lock at %s: %w", r.Root, err)
+	if err := runnable(r); err != nil {
+		return plan.Plan{}, err
 	}
 	cache, err := d.Machine.Cache()
 	if err != nil {
@@ -389,6 +403,9 @@ func Exec(ctx context.Context, d Desk, r Repo, argv []string, said io.Writer) er
 	}
 	if slices.ContainsFunc(ms, func(m Manager) bool { return m.Name == "mise" }) {
 		return throughMise(ctx, d, r, argv, said)
+	}
+	if err := runnable(r); err != nil {
+		return err
 	}
 	cache, err := d.Machine.Cache()
 	if err != nil {
