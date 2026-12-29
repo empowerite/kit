@@ -318,7 +318,7 @@ func TestEachChangeToAFileChangesItsStamp(t *testing.T) {
 func clone() *Git {
 	return &Git{RootDir: "/r",
 		Trees: []ports.Worktree{{Path: "/r", Head: "a", Branch: "main", Main: true}, {Path: "/r/w", Head: "b", Branch: "w"}},
-		Heads: map[string]string{"main": "a", "w": "b"}, Dirt: map[string]bool{}, Kept: map[string]bool{"b": true},
+		Heads: map[string]string{"main": "a", "w": "b"}, Dirt: map[string]bool{},
 		Remotes: map[string]string{"origin": "git@github.com:o/r.git"}, Tracking: map[string]string{"origin/main": "c"},
 		Defaults: map[string]string{"origin": "main"}, Fails: map[string]error{}}
 }
@@ -339,9 +339,6 @@ func TestTheFakeGitReadsWhatItIsGiven(t *testing.T) {
 	g.Ignores = map[string][]string{"/r/w": {".env"}}
 	if files, err := g.Ignored(ctx, "/r/w"); len(files) != 1 || err != nil {
 		t.Errorf("Ignored = %q, %v", files, err)
-	}
-	if held, _ := g.Held(ctx, "/r", "b"); !held {
-		t.Error("Held of a commit Kept names gave false")
 	}
 	if url, err := g.Remote(ctx, "/r", "origin"); url != "git@github.com:o/r.git" || err != nil {
 		t.Errorf("Remote = %q, %v", url, err)
@@ -411,6 +408,17 @@ func TestTheFakeChangesGiveWhatTheyHold(t *testing.T) {
 	c := &Changes{Held: map[string][]ports.Change{"o/r w": {{Number: 1, State: "merged"}}}}
 	if got, err := c.Of(ctx, "o/r", "w"); len(got) != 1 || err != nil || !reflect.DeepEqual(c.Asked, []string{"o/r w"}) {
 		t.Errorf("Of = %+v, %v, asked %q", got, err, c.Asked)
+	}
+	// A head holds itself, and each commit Comes names for it.
+	c.Comes = map[string][]string{"h": {"a"}}
+	for commit, want := range map[string]bool{"h": true, "a": true, "b": false} {
+		if held, err := c.Holds(ctx, "o/r", "h", commit); held != want || err != nil {
+			t.Errorf("Holds of %s = %v, %v; want %v", commit, held, err, want)
+		}
+	}
+	c.Holding = errors.New("broken")
+	if _, err := c.Holds(ctx, "o/r", "h", "a"); err == nil {
+		t.Error("Holds where the forge fails gave no error")
 	}
 }
 

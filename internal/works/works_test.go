@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,11 +24,11 @@ func world() (Desk, *fake.Git, *fake.Changes) {
 	g := &fake.Git{RootDir: "/r", CommonDir: "/r/.git",
 		Trees: []ports.Worktree{{Path: "/r", Head: "m", Branch: "main", Main: true},
 			tree("merged", "c1"), tree("closed", "c2"), tree("open", "c3"), tree("dirty", "c4"), tree("unpushed", "c5x"),
-			tree("pushed", "c6x"), {Path: "/elsewhere/gone", Head: "c7", Branch: "gone", Gone: true}, tree("ignored", "c11"),
+			tree("behind", "c6x"), {Path: "/elsewhere/gone", Head: "c7", Branch: "gone", Gone: true}, tree("ignored", "c11"),
 			{Path: "/r/worktrees/locked", Head: "c8", Branch: "locked", Locked: true}, tree("none", "c9")},
 		Heads: map[string]string{"main": "m", "merged": "c1", "closed": "c2", "open": "c3", "dirty": "c4", "unpushed": "c5x",
-			"pushed": "c6x", "gone": "c7", "locked": "c8", "none": "c9", "bare": "c10", "ignored": "c11"},
-		Dirt: map[string]bool{"/r/worktrees/dirty": true}, Kept: map[string]bool{"c6x": true},
+			"behind": "c6x", "gone": "c7", "locked": "c8", "none": "c9", "bare": "c10", "ignored": "c11"},
+		Dirt: map[string]bool{"/r/worktrees/dirty": true},
 		// What kit places in .kit/ is no one's work; an .env may be.
 		Ignores: map[string][]string{"/r/worktrees/merged": {".kit/.gitignore", ".kit/bin/shellcheck"},
 			"/r/worktrees/ignored": {".kit/.gitignore", ".kit/env", ".kit/mine"}},
@@ -40,9 +41,9 @@ func world() (Desk, *fake.Git, *fake.Changes) {
 	c := &fake.Changes{Held: map[string][]ports.Change{
 		"o/r merged": change(1, "merged", "c1"), "o/r closed": change(2, "closed", "c2"),
 		"o/r open": append(change(3, "open", "c3"), change(30, "closed", "c3")...), "o/r dirty": change(4, "merged", "c4"),
-		"o/r unpushed": change(5, "merged", "c5"), "o/r pushed": change(6, "merged", "c6"), "o/r gone": change(7, "merged", "c7"),
+		"o/r unpushed": change(5, "merged", "c5"), "o/r behind": change(6, "merged", "c6"), "o/r gone": change(7, "merged", "c7"),
 		"o/r locked": change(8, "merged", "c8"), "o/r bare": change(10, "closed", "c10"), "o/r ignored": change(11, "merged", "c11"),
-	}}
+	}, Comes: map[string][]string{"c6": {"c6x"}}}
 	files := fake.NewFiles()
 	for _, tree := range []string{"merged", "ignored"} {
 		files.Write("/r/worktrees/"+tree+"/.kit/.gitignore", []byte("/.gitignore\n/bin/shellcheck\n/env\n"), 0o444)
@@ -68,14 +69,14 @@ func TestTidySweepsTheWorksWhoseChangeMergedOrClosedAndKeepsTheRest(t *testing.T
 		"fetch origin, and prune the branches it no longer has",
 		"take away git's record of each worktree whose folder is gone",
 		"delete the branch bare, at c10, whose change #10 closed",
+		// behind's own commit is not its change's head, but the head comes from it, and the forge keeps every head.
+		"remove the worktree worktrees/behind, whose change #6 merged",
+		"delete the branch behind, at c6x, whose change #6 merged",
 		"remove the worktree worktrees/closed, whose change #2 closed",
 		"delete the branch closed, at c2, whose change #2 closed",
 		"delete the branch gone, at c7, whose change #7 merged",
 		"remove the worktree worktrees/merged, whose change #1 merged",
 		"delete the branch merged, at c1, whose change #1 merged",
-		// pushed's own commit is not its change's, but a remote holds it.
-		"remove the worktree worktrees/pushed, whose change #6 merged",
-		"delete the branch pushed, at c6x, whose change #6 merged",
 		"bring main up to date with origin/main, where it only moves forward",
 	}
 	if got := does(p); !reflect.DeepEqual(got, want) {
@@ -84,7 +85,7 @@ func TestTidySweepsTheWorksWhoseChangeMergedOrClosedAndKeepsTheRest(t *testing.T
 	wantKept := []Kept{{"dirty", "worktrees/dirty", "dirty"}, {"ignored", "worktrees/ignored", "ignored"},
 		{"locked", "worktrees/locked", "locked"},
 		{"none", "worktrees/none", "no change"}, {"open", "worktrees/open", "open"},
-		{"unpushed", "worktrees/unpushed", "unpushed"}}
+		{"unpushed", "worktrees/unpushed", "ahead"}}
 	if !reflect.DeepEqual(kept, wantKept) {
 		t.Errorf("Tidy keeps %+v; want %+v", kept, wantKept)
 	}
@@ -94,6 +95,31 @@ func TestTidySweepsTheWorksWhoseChangeMergedOrClosedAndKeepsTheRest(t *testing.T
 	}
 	if len(g.Trees) != 7 || g.Heads["main"] != "m2" || g.Heads["merged"] != "" || g.Heads["dirty"] != "c4" {
 		t.Errorf("after the sweep, git holds %+v and %+v", g.Trees, g.Heads)
+	}
+}
+
+func TestTidyJudgesABranchByWhatItsChangesHoldAndNotByWhatTheFetchPrunes(t *testing.T) {
+	d, g, c := world()
+	// stacked's commit is held in git by the remote-tracking branch of another work, which the plan's fetch prunes,
+	// as GitHub deletes a branch once its change merges. Its own change's head comes from it.
+	g.Trees = append(g.Trees, ports.Worktree{Path: "/r/worktrees/stacked", Head: "c12", Branch: "stacked"})
+	g.Heads["stacked"] = "c12"
+	c.Put("o/r", "stacked", 12, "merged", "c12y")
+	c.Comes["c12y"] = []string{"c12"}
+	g.Tracking["origin/stacked-on"] = "c12"
+	g.Fetched = func(g *fake.Git) {
+		delete(g.Tracking, "origin/stacked-on")
+		g.Tracking["origin/main"] = "m3"
+	}
+	p, kept, err := Tidy(ctx, d)
+	if err != nil || !slices.Contains(does(p), "delete the branch stacked, at c12, whose change #12 merged") ||
+		slices.ContainsFunc(kept, func(k Kept) bool { return k.Branch == "stacked" }) {
+		t.Fatalf("Tidy plans %q, keeps %+v, %v; want stacked swept", does(p), kept, err)
+	}
+	a, err := plan.Accept(ctx, p)
+	if r := plan.Apply(ctx, p, a); err != nil || r.Err != nil || g.Heads["stacked"] != "" || g.Heads["main"] != "m3" {
+		t.Errorf("the sweep gave %v, %v, leaving stacked at %q and main at %q", err, r.Err, g.Heads["stacked"],
+			g.Heads["main"])
 	}
 }
 
@@ -169,7 +195,7 @@ func TestTidySaysWhyItCannotPlan(t *testing.T) {
 		"changes":  func(_ *fake.Git, c *fake.Changes) { c.Err = errors.New("broken") },
 		"status":   func(g *fake.Git, _ *fake.Changes) { g.Fails["status /r/worktrees/merged"] = errors.New("broken") },
 		"ignored":  func(g *fake.Git, _ *fake.Changes) { g.Fails["ignored /r/worktrees/merged"] = errors.New("broken") },
-		"held":     func(g *fake.Git, _ *fake.Changes) { g.Fails["held c6x"] = errors.New("broken") },
+		"holds":    func(_ *fake.Git, c *fake.Changes) { c.Holding = errors.New("broken") },
 	} {
 		d, g, c := world()
 		broken(g, c)

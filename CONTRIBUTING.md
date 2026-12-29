@@ -24,6 +24,7 @@ are taken with git and `gh`: kit does not run them.
 - A part of an issue is its sub-issue, and an issue that must wait for another is blocked by it. Both are set at
   GitHub, and neither is written in a body.
 - A lead issue is done when its sub-issues are.
+- A design, and the plan that follows it, are written in the issue's body, not in a file.
 - A milestone is one step of the order the owner set, and its title starts with its place in that order.
 
 ## A pull request
@@ -109,8 +110,8 @@ Scripts are bash. A test in one is written `[[ … ]]`, and arithmetic `(( … )
 
 ## The owner's approval
 
-The owner approves by merging. GitHub lets no one approve their own pull request, and the owner is the only person
-here, so there is no other approval to give.
+The owner approves a change by merging. GitHub lets no one approve their own pull request, and the owner is the only
+person here, so there is no other approval of a change to give.
 
 - A pull request that is ready asks for the owner's review. Whoever did the work makes it ready when the work is
   complete and its checks pass, and asks for the owner's review where GitHub takes the request.
@@ -120,8 +121,11 @@ here, so there is no other approval to give.
 - What the owner says of a pull request is written on the pull request, so that the record stays with the change.
   Where the owner says it elsewhere, as in a session with an agent, the agent writes it on the pull request in the
   owner's words, and says that it writes for the owner.
-- To approve the charter or a design is to merge the pull request that brings it or changes it. Such a pull request
-  changes nothing else, so the merge says exactly what was approved.
+- To approve the charter is to merge the pull request that brings it or changes it. Such a pull request changes
+  nothing else, so the merge says exactly what was approved.
+- To approve a design is to approve moving forward on the issue whose body holds it. The owner says so on the issue.
+  Where the owner says it elsewhere, the agent writes it on the issue in the owner's words, and says that it writes
+  for the owner. A design changed after it was approved is approved again in the same way.
 - To accept an issue is to give it a milestone.
 
 An agent's pull requests are opened under the owner's account until agents have an identity of their own. GitHub
