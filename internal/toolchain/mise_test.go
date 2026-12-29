@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/empowerite/kit/internal/adapters/fake"
+	"github.com/empowerite/kit/internal/sources"
 )
 
 // locked4 is one entry of mise.lock, locked for each of the four platforms, as mise's aqua: entries are.
@@ -131,9 +132,17 @@ func TestCheckMiseSaysWhatItCannotRead(t *testing.T) {
 }
 
 // mised gives a desk at /r, linux/amd64, whose repository has mise's files as given, tracked.
+// bare gives the desk of desk(t), with no kit.yml.
+func bare(t *testing.T) Desk {
+	t.Helper()
+	d := desk(t)
+	d.Files.Remove("/r/kit.yml")
+	return d
+}
+
 func mised(t *testing.T, toml, lock string) Desk {
 	t.Helper()
-	d, _ := desk(t)
+	d := bare(t)
 	d.Machine = &fake.Machine{OS: "linux", Arch: "amd64", CacheDir: "/cache/kit", StateDir: "/state/kit", Kit: "/usr/bin/kit",
 		Env: []string{"PATH=/usr/bin"}}
 	d.Processes = &fake.Processes{}
@@ -164,13 +173,13 @@ func TestDetectNamesTheToolManagersItFinds(t *testing.T) {
 
 func TestCheckAllWithMise(t *testing.T) {
 	d := mised(t, infraToml, infraLock)
-	found, _, err := CheckAll(ctx, d, open(t, d), nil)
+	found, _, err := CheckAll(ctx, d, open(t, d))
 	if err != nil || len(found) != 5 || found[4].What != "mise does not refuse a tool its lock does not name" ||
 		found[4].Fix != "set locked = true under [tool_config] in mise.toml" {
 		t.Errorf("CheckAll = %q, %v; want mise's four findings, and that its locked mode is not set", whats(found), err)
 	}
-	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck: 0.11.0\n"), 0o644)
-	found, _, _ = CheckAll(ctx, d, open(t, d), nil)
+	d.Files.Write("/r/kit.yml", []byte(kitSource+"tools:\n  - kit:shellcheck@0.11.0\n"), 0o644)
+	found, _, _ = CheckAll(ctx, d, open(t, d))
 	if len(found) != 6 || found[5].What != "kit.yml pins tools, and mise is in use" {
 		t.Errorf("CheckAll with kit.yml pinning too found %q", whats(found))
 	}
@@ -178,28 +187,32 @@ func TestCheckAllWithMise(t *testing.T) {
 
 func TestCheckAllWithKitAsTheToolManager(t *testing.T) {
 	d := pinned(t)
-	_, list := desk(t)
-	if found, _, err := CheckAll(ctx, d, open(t, d), list); err != nil || len(found) != 0 {
+	if found, _, err := CheckAll(ctx, d, open(t, d)); err != nil || len(found) != 0 {
 		t.Errorf("CheckAll = %+v, %v; want nothing found", found, err)
 	}
-	d.Files.Write("/r/kit.lock", []byte("{\"tools\": {}}\n"), 0o644)
-	if found, _, _ := CheckAll(ctx, d, open(t, d), list); len(found) != 1 || found[0].What != "kit.lock holds no shellcheck" {
+	d.Files.Write("/r/kit.lock", []byte("{\"version\": 2, \"pins\": {}}\n"), 0o644)
+	if found, _, _ := CheckAll(ctx, d, open(t, d)); len(found) != 1 || found[0].What != "kit.lock holds no kit:shellcheck" {
 		t.Errorf("CheckAll found %q", whats(found))
+	}
+	r := open(t, d)
+	r.Sources = map[string]sources.Source{"kit": broken{}}
+	if _, _, err := CheckAll(ctx, d, r); err == nil {
+		t.Error("CheckAll with a source that cannot be read gave no error")
 	}
 }
 
 func TestDetectNamesAnotherManagerAndRunsNothingThroughIt(t *testing.T) {
-	d, _ := desk(t)
+	d := bare(t)
 	d.Files.Write("/r/.tool-versions", []byte("node 22\n"), 0o644)
-	found, _, err := CheckAll(ctx, d, open(t, d), nil)
+	found, _, err := CheckAll(ctx, d, open(t, d))
 	if err != nil || len(found) != 1 || found[0].What != "asdf is in use (.tool-versions), and kit does not read it yet" {
 		t.Errorf("CheckAll = %+v, %v", found, err)
 	}
 }
 
 func TestNothingToWorkFromOffersTheTwoFixes(t *testing.T) {
-	d, _ := desk(t)
-	found, _, _ := CheckAll(ctx, d, open(t, d), nil)
+	d := bare(t)
+	found, _, _ := CheckAll(ctx, d, open(t, d))
 	if len(found) != 1 || found[0].What != "kit has nothing to work from: no kit.yml, and no tool manager" ||
 		!strings.Contains(found[0].Fix, "kit tools add") || !strings.Contains(found[0].Fix, "its lock") {
 		t.Errorf("CheckAll = %+v", found)
@@ -208,21 +221,21 @@ func TestNothingToWorkFromOffersTheTwoFixes(t *testing.T) {
 
 func TestCheckAllSaysWhatItCannotRead(t *testing.T) {
 	d := mised(t, "[tools\n", "")
-	if _, _, err := CheckAll(ctx, d, open(t, d), nil); err == nil {
+	if _, _, err := CheckAll(ctx, d, open(t, d)); err == nil {
 		t.Error("CheckAll of a broken mise.toml gave no error")
 	}
 	d = mised(t, jigToml, jigLock)
 	d.Git = &fake.Git{Err: errors.New("not a clone")}
-	if _, _, err := CheckAll(ctx, d, Repo{Root: "/r"}, nil); err == nil {
+	if _, _, err := CheckAll(ctx, d, Repo{Root: "/r"}); err == nil {
 		t.Error("CheckAll with git away gave no error")
 	}
 	d = mised(t, jigToml, jigLock)
 	d.Files.(*fake.Files).Fail["read /r/mise.lock"] = errors.New("broken")
-	if _, _, err := CheckAll(ctx, d, Repo{Root: "/r"}, nil); err == nil {
+	if _, _, err := CheckAll(ctx, d, Repo{Root: "/r"}); err == nil {
 		t.Error("CheckAll with mise.lock unreadable gave no error")
 	}
 	d.Files.(*fake.Files).Fail["read /r/aqua.yaml"] = errors.New("broken")
-	if _, _, err := CheckAll(ctx, d, Repo{Root: "/r"}, nil); err == nil {
+	if _, _, err := CheckAll(ctx, d, Repo{Root: "/r"}); err == nil {
 		t.Error("CheckAll with a manager's file unreadable gave no error")
 	}
 }
@@ -257,7 +270,7 @@ func TestExecSaysMiseIsNotInstalledAndThatKitDoesNotInstallIt(t *testing.T) {
 func TestToolsListsMisesToolsToo(t *testing.T) {
 	d := mised(t, enchToml, enchLock)
 	got, err := Tools(d, open(t, d))
-	if err != nil || len(got) != 6 || got[0] != (Listed{"npm:bats", "1.13.0", "mise.toml", "mise fetches it"}) ||
+	if err != nil || len(got) != 6 || got[0] != (Listed{Name: "npm:bats", Version: "1.13.0", Where: "mise.toml", State: "mise fetches it"}) ||
 		got[5].Name != "shellcheck" || got[5].Version != "0.11.0" {
 		t.Errorf("Tools = %+v, %v", got, err)
 	}
@@ -296,7 +309,7 @@ var misePaths = []string{".mise.toml", "mise.ci.lock", "mise.ci.toml", "mise.loc
 	".config/mise/conf.d/a.toml", ".config/mise/conf.d/b/mise.toml", ".tool-versions"}
 
 func TestMiseFilesAreFoundWhereverMiseReadsThem(t *testing.T) {
-	d, _ := desk(t)
+	d := bare(t)
 	for _, name := range append(slices.Clone(misePaths), "notmise.toml", "README.md", ".config/other.toml",
 		".config/mise/conf.d/b/notes.txt", ".config/mise/conf.d/notes.txt") {
 		d.Files.Write("/r/"+name, nil, 0o644)
@@ -306,14 +319,14 @@ func TestMiseFilesAreFoundWhereverMiseReadsThem(t *testing.T) {
 		t.Errorf("miseFilesIn = %q, %v; want %q", got, err, misePaths)
 	}
 	// A file where mise keeps a folder holds nothing of mise's.
-	d, _ = desk(t)
+	d = bare(t)
 	d.Files.Write("/r/mise", nil, 0o644)
 	d.Files.Write("/r/.config/mise/conf.d", nil, 0o644)
 	if got, err := miseFilesIn(d.Files, "/r"); len(got) != 0 || err != nil {
 		t.Errorf("miseFilesIn with files in place of folders = %q, %v; want nothing", got, err)
 	}
 	for _, act := range []string{"list /r/.config", "stat /r/.config", "list /r/.config/mise/conf.d/b", "read /r/.tool-versions"} {
-		d, _ = desk(t)
+		d = bare(t)
 		d.Files.Write("/r/.config/mise/conf.d/b/mise.toml", nil, 0o644)
 		d.Files.(*fake.Files).Fail[act] = errors.New("broken")
 		if act == "stat /r/.config" {
@@ -348,7 +361,7 @@ func TestDetectTakesMiseFromAnyOfItsFilesAndNamesOneCheckedIn(t *testing.T) {
 		{[]string{"mise.local.toml", "mise.toml"}, "mise.toml"},
 		{[]string{"mise.lock", ".tool-versions"}, ""},
 	} {
-		d, _ := desk(t)
+		d := bare(t)
 		for _, name := range c.files {
 			d.Files.Write("/r/"+name, nil, 0o644)
 		}
@@ -361,7 +374,7 @@ func TestDetectTakesMiseFromAnyOfItsFilesAndNamesOneCheckedIn(t *testing.T) {
 			t.Errorf("Detect with %q = %+v, %v; want mise named by %q", c.files, ms, err, c.named)
 		}
 	}
-	d, _ := desk(t)
+	d := bare(t)
 	d.Files.(*fake.Files).Fail["list /r"] = errors.New("broken")
 	d.Files.(*fake.Files).Fail["stat /r"] = errors.New("broken")
 	if _, err := Detect(d.Files, "/r"); err == nil {
@@ -400,7 +413,7 @@ func TestCheckMiseNamesTheFilesItReads(t *testing.T) {
 }
 
 func TestCheckAllHoldsEachFileOfMisesToItsOwnLock(t *testing.T) {
-	d, _ := desk(t)
+	d := bare(t)
 	d.Git = &fake.Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{".config/mise/mise.lock": true}}
 	locked := "[settings]\nlocked = true\n\n[tools]\ngh = \"2.100.0\"\n"
 	for name, text := range map[string]string{
@@ -413,7 +426,7 @@ func TestCheckAllHoldsEachFileOfMisesToItsOwnLock(t *testing.T) {
 	} {
 		d.Files.Write("/r/"+name, []byte(text), 0o644)
 	}
-	found, noted, err := CheckAll(ctx, d, open(t, d), nil)
+	found, noted, err := CheckAll(ctx, d, open(t, d))
 	// The two in conf.d share one lock, which holds gh; mise.ci.toml has no lock of its own; mise.local.toml is the
 	// desk's own, and is not held; and conf.d/a.toml sets mise's locked mode for them all.
 	if err != nil || !reflect.DeepEqual(whats(found), []string{"mise keeps no lock"}) || found[0].Where != "mise.ci.toml" || len(noted) != 0 {
@@ -434,16 +447,15 @@ func TestCheckAllHoldsEachFileOfMisesToItsOwnLock(t *testing.T) {
 
 func TestCheckAllNotesAToolManagerKitDoesNotReadWhereKitIsTheToolManager(t *testing.T) {
 	d := pinned(t)
-	_, list := desk(t)
 	d.Files.Write("/r/Brewfile", []byte("brew \"jq\"\n"), 0o644)
-	found, noted, err := CheckAll(ctx, d, open(t, d), list)
+	found, noted, err := CheckAll(ctx, d, open(t, d))
 	if err != nil || len(found) != 0 || len(noted) != 1 || noted[0].What != "Homebrew is in use (Brewfile), and kit does not read it yet" ||
 		!strings.Contains(noted[0].Why, "kit.yml pins too") {
 		t.Errorf("CheckAll found %+v, noted %+v, %v; want the Brewfile noted, and nothing found", found, noted, err)
 	}
 	d.Files.(*fake.Files).Fail["read /r/.config/mise.toml"] = errors.New("broken")
 	d.Files.Write("/r/.config/mise.toml", nil, 0o644)
-	if _, _, err := CheckAll(ctx, d, open(t, d), list); err == nil {
+	if _, _, err := CheckAll(ctx, d, open(t, d)); err == nil {
 		t.Error("CheckAll with a file of mise's unreadable gave no error")
 	}
 }
@@ -473,7 +485,7 @@ func TestToolsListsTheToolsOfEachFileOfMises(t *testing.T) {
 
 func TestMiseFilesAreFoundInAnyCaseAndByAnyName(t *testing.T) {
 	// A file system that ignores case gives MISE.toml to mise as mise.toml, so kit takes it as mise's too.
-	d, _ := desk(t)
+	d := bare(t)
 	for _, name := range []string{"MISE.toml", ".Mise.Local.TOML", ".config/Mise.CI.toml", "mise/CONFIG.toml",
 		".config/mise/conf.d/A.TOML", "mise.a b.toml", ".config/mise/conf.d/a b.toml", "mise/conf.d/x/Mise.toml",
 		"mise/conf.d/x/other.toml", "notes\nmise.txt"} {
@@ -499,7 +511,7 @@ func TestKitReadsNoCloneWhoseFilesOfMisesItCannotTellApart(t *testing.T) {
 		".config/MiseRC.Local.toml":        "which can name other files for mise to read",
 		".config/mise/conf.d/.miserc.toml": "which can name other files for mise to read",
 	} {
-		d, _ := desk(t)
+		d := bare(t)
 		d.Files.Write("/r/"+name, nil, 0o644)
 		if _, err := miseFilesIn(d.Files, "/r"); err == nil || !strings.Contains(err.Error(), said) {
 			t.Errorf("with %q, miseFilesIn gave %v; want an error that says %q", name, err, said)
@@ -512,7 +524,7 @@ func TestOnlyAFileReadForEveryMiseEnvSetsLockedModeForAll(t *testing.T) {
 	d.Files.Write("/r/mise.ci.toml", []byte("[tool_config]\nlocked = true\n\n[tools]\n"), 0o644)
 	d.Files.Write("/r/mise.ci.lock", []byte(""), 0o644)
 	d.Git.(*fake.Git).Tracks["mise.ci.lock"] = true
-	found, _, err := CheckAll(ctx, d, open(t, d), nil)
+	found, _, err := CheckAll(ctx, d, open(t, d))
 	if err != nil || !reflect.DeepEqual(whats(found), []string{"mise does not refuse a tool its lock does not name"}) {
 		t.Errorf("CheckAll with locked mode set for MISE_ENV=ci alone found %q, %v; want it not set", whats(found), err)
 	}

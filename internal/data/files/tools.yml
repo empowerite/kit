@@ -3,7 +3,8 @@
 # In each entry, {version} is the tool's version, {file} is the file of a platform, and {dir} is that file's name
 # without .tar.gz or .zip. checksums names the release's file of checksums: one beside each file, with {file} or {dir}
 # in its name, which may hold the sha256 alone; or one the whole release shares, as checksums.txt, whose lines name
-# each file. A repository adds an entry of its own, in the same shape, under tools: in its kit.yml.
+# each file. A repository gives an entry of its own, in the same shape, in a source of the kind github in its kit.yml,
+# under entries:, keyed by the repository, with no github: of its own.
 tools:
   shellcheck:
     github: koalaman/shellcheck

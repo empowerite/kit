@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/empowerite/kit/internal/plan"
+	"github.com/empowerite/kit/internal/sources"
 	"github.com/empowerite/kit/internal/toolchain"
 )
 
@@ -14,14 +16,15 @@ import (
 func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 	return map[string]Handler{
 		"tools add": func(ctx context.Context, call Call, out Out) int {
-			return act(ctx, call, out, desk, func(d toolchain.Desk, r toolchain.Repo, list map[string]toolchain.Entry) (plan.Plan, error) {
-				p, _, err := toolchain.Add(ctx, d, r, list, call.Args[0], call.Options["unconfirmed"] != nil)
+			return act(ctx, call, out, desk, false, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
+				p, _, err := toolchain.Add(ctx, d, r, call.Args[0], call.Options["unconfirmed"] != nil)
 				return p, err
 			})
 		},
 		"tools lock": func(ctx context.Context, call Call, out Out) int {
-			return act(ctx, call, out, desk, func(d toolchain.Desk, r toolchain.Repo, list map[string]toolchain.Entry) (plan.Plan, error) {
-				return toolchain.Relock(ctx, d, r, list, call.Options["unconfirmed"] != nil)
+			// The lock writes a kit.yml of the first shape anew, so it alone opens one.
+			return act(ctx, call, out, desk, true, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
+				return toolchain.Relock(ctx, d, r, call.Options["unconfirmed"] != nil)
 			})
 		},
 		"trust": func(ctx context.Context, call Call, out Out) int {
@@ -68,8 +71,7 @@ func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 			d, r, err := opened(ctx, call, desk)
 			var found, noted []toolchain.Finding
 			if err == nil {
-				list, _ := toolchain.List()
-				found, noted, err = toolchain.CheckAll(ctx, d, r, list)
+				found, noted, err = toolchain.CheckAll(ctx, d, r)
 			}
 			if err != nil {
 				return fail(out, err)
@@ -233,15 +235,17 @@ type result struct {
 }
 
 // act plans an act on the repository the desk is in, shows the plan, and, unless --plan, asks the person to approve
-// it and applies it.
-func act(ctx context.Context, call Call, out Out, desk func() (toolchain.Desk, error),
-	planned func(toolchain.Desk, toolchain.Repo, map[string]toolchain.Entry) (plan.Plan, error)) int {
+// it and applies it. Where first is true, the act takes a kit.yml of the first shape, which it writes anew.
+func act(ctx context.Context, call Call, out Out, desk func() (toolchain.Desk, error), first bool,
+	planned func(toolchain.Desk, toolchain.Repo) (plan.Plan, error)) int {
 	d, r, err := opened(ctx, call, desk)
+	if shape := (*sources.FirstShape)(nil); first && errors.As(err, &shape) {
+		err = nil
+	}
 	if err != nil {
 		return fail(out, err)
 	}
-	list, _ := toolchain.List()
-	p, err := planned(d, r, list)
+	p, err := planned(d, r)
 	if err != nil {
 		return fail(out, err)
 	}

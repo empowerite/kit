@@ -35,12 +35,14 @@ func TestShellcheckPinnedFetchedAndRunForReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Dir = repo
+	if err := os.WriteFile(filepath.Join(repo, "kit.yml"), []byte("sources:\n  kit:\n    kind: kit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	r, err := toolchain.Open(ctx, d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, _ := toolchain.List()
-	p, _, err := toolchain.Add(ctx, d, r, list, "shellcheck@0.11.0", false)
+	p, _, err := toolchain.Add(ctx, d, r, "kit:shellcheck@0.11.0", false)
 	if err != nil {
 		t.Fatal(err)
 	}

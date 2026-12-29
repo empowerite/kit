@@ -16,6 +16,7 @@ import (
 
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/ports"
+	"github.com/empowerite/kit/internal/sources"
 )
 
 // direnv is what kit env --shell=direnv prints, for an .envrc at the root: direnv's own words, with kit.yml and
@@ -25,11 +26,11 @@ const direnv = "PATH_add .kit/bin\nwatch_file kit.yml kit.lock\n"
 // kitEnv is what .kit/env holds: the same words, for direnv's source_env .kit/env, which reads them from .kit/.
 const kitEnv = "PATH_add bin\nwatch_file ../kit.yml ../kit.lock\n"
 
-// programOf gives where the cache keeps a locked file's program: in a folder named for the program's own digest, so
-// that two tools from one archive are each kept whole.
-func programOf(cache string, f LockedFile) (dir, program string) {
-	dir = cache + "/tools/" + hexOf(f.ProgramDigest)
-	return dir, dir + "/" + path.Base(f.Program)
+// programOf gives where the cache keeps a program, by its name: in a folder named for the program's own digest, so
+// that two programs from one archive are each kept whole.
+func programOf(cache, name string, p LockedProgram) (dir, program string) {
+	dir = cache + "/tools/" + hexOf(p.Digest)
+	return dir, dir + "/" + name
 }
 
 // hexOf gives a digest's hex, without its "sha256:".
@@ -116,23 +117,52 @@ func facts(files ports.Files, dir string) (string, error) {
 	return fmt.Sprintf("%s whole %v", dir, ready), err
 }
 
-// fetch fetches a tool's program for this platform into the cache, holding the file and the program to the lock.
+// fetch fetches the programs of a pin's file for this platform into the cache, holding the file and each program to
+// the lock.
 type fetch struct {
-	d    Desk
-	name string
-	f    LockedFile
-	dir  string
+	d     Desk
+	key   string
+	f     LockedFile
+	cache string
 }
 
 func (o fetch) Step() plan.Step {
-	return plan.Step{System: "cache", Does: "fetch " + o.name + " into the cache, from " + o.f.URL, Undoable: true,
+	return plan.Step{System: "cache", Does: "fetch " + o.key + " into the cache, from " + o.f.URL, Undoable: true,
 		Hydrates: true}
 }
 
-func (o fetch) Facts(context.Context) (string, error) { return facts(o.d.Files, o.dir) }
+// Facts says whether each program's folder is whole.
+func (o fetch) Facts(context.Context) (string, error) {
+	var said []string
+	for _, name := range slices.Sorted(maps.Keys(o.f.Programs)) {
+		dir, _ := programOf(o.cache, name, o.f.Programs[name])
+		fact, err := facts(o.d.Files, dir)
+		if err != nil {
+			return "", err
+		}
+		said = append(said, fact)
+	}
+	return strings.Join(said, "; "), nil
+}
+
+// missing gives the programs whose folders are not whole yet, and what kept it from telling, of any.
+func (o fetch) missing() ([]string, error) {
+	var names []string
+	var failed error
+	for _, name := range slices.Sorted(maps.Keys(o.f.Programs)) {
+		dir, _ := programOf(o.cache, name, o.f.Programs[name])
+		ready, err := whole(o.d.Files, dir)
+		failed = errors.Join(failed, err)
+		if !ready {
+			names = append(names, name)
+		}
+	}
+	return names, failed
+}
 
 func (o fetch) Apply(ctx context.Context) error {
-	if ready, err := whole(o.d.Files, o.dir); err != nil || ready {
+	missing, err := o.missing()
+	if err != nil || len(missing) == 0 {
 		return err
 	}
 	body, err := o.d.Downloads.Get(ctx, o.f.URL, fileLimit)
@@ -142,35 +172,55 @@ func (o fetch) Apply(ctx context.Context) error {
 	if got := digestOf(body); got != o.f.Digest {
 		return fmt.Errorf("the file downloaded from %s has the digest %s, and kit.lock names %s", o.f.URL, got, o.f.Digest)
 	}
-	program, err := extract(path.Base(o.f.URL), body, o.f.Program)
-	if err != nil {
-		return err
+	for _, name := range missing {
+		p := o.f.Programs[name]
+		program, err := extract(path.Base(o.f.URL), body, p.Path)
+		if err != nil {
+			return err
+		}
+		if got := digestOf(program); got != p.Digest {
+			return fmt.Errorf("%s in %s is not the program kit.lock names: its digest is %s, and kit.lock names %s",
+				p.Path, o.f.URL, got, p.Digest)
+		}
+		dir, _ := programOf(o.cache, name, p)
+		if err := fill(o.d.Files, o.d.Clock, dir, name, program); err != nil {
+			return err
+		}
 	}
-	if got := digestOf(program); got != o.f.ProgramDigest {
-		return fmt.Errorf("%s in %s is not the program kit.lock names: its digest is %s, and kit.lock names %s",
-			o.f.Program, o.f.URL, got, o.f.ProgramDigest)
-	}
-	return fill(o.d.Files, o.d.Clock, o.dir, path.Base(o.f.Program), program)
+	return nil
 }
 
-// file gives the locked file of a tool for the desk's platform.
-func file(d Desk, r Repo, name string) (LockedFile, error) {
-	l, ok := r.Lock.Tools[name]
+// lockedFile gives the file a pin the lock holds locks for the desk's platform.
+func lockedFile(d Desk, r Repo, key string) (LockedFile, error) {
+	platform := sources.Platform(d.Machine.Platform())
+	f, ok := r.Lock.Pins[key].Files[platform]
 	if !ok {
-		return LockedFile{}, fmt.Errorf("kit.lock at %s holds no %s", r.Root, name)
-	}
-	platform := Platform(d.Machine.Platform())
-	f, ok := l.Files[platform]
-	if !ok {
-		return LockedFile{}, fmt.Errorf("kit.lock holds no file of %s for %s", name, platform)
+		return LockedFile{}, fmt.Errorf("kit.lock holds no file of %s for %s", key, platform)
 	}
 	return f, nil
 }
 
-// Fetch plans to fetch every tool the lock holds for this platform into the cache; to place a copy of kit at
-// .kit/kit, a link in .kit/bin to it for each tool, and .kit/env for direnv; and to take out the link of a tool the
-// lock no longer holds. The links lead into .kit/, not the cache, so a cache that is cleared costs a fetch and never
-// a link that leads nowhere. It changes nothing that git sees, so it is hydrated, with no approval.
+// programNamed gives the program of that name that the lock holds for the desk's platform.
+func programNamed(d Desk, r Repo, name string) (LockedProgram, error) {
+	if r.Lock.Version == 1 {
+		return LockedProgram{}, fmt.Errorf("kit.lock at %s is of its first shape, keyed by tools' names: kit tools lock makes it again", r.Root)
+	}
+	for _, key := range slices.Sorted(maps.Keys(r.Lock.Pins)) {
+		for _, f := range r.Lock.Pins[key].Files {
+			if _, ok := f.Programs[name]; !ok {
+				continue
+			}
+			f, err := lockedFile(d, r, key)
+			return f.Programs[name], err
+		}
+	}
+	return LockedProgram{}, fmt.Errorf("kit.lock at %s holds no program %s", r.Root, name)
+}
+
+// Fetch plans to fetch every program the lock holds for this platform into the cache; to place a copy of kit at
+// .kit/kit, a link in .kit/bin to it for each program, and .kit/env for direnv; and to take out the link of a program
+// the lock no longer holds. The links lead into .kit/, not the cache, so a cache that is cleared costs a fetch and
+// never a link that leads nowhere. It changes nothing that git sees, so it is hydrated, with no approval.
 func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 	if err := Allowed(ctx, d, r); err != nil {
 		return plan.Plan{}, err
@@ -192,16 +242,20 @@ func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 		return plan.Plan{}, err
 	}
 	ops := []plan.Operation{plan.PlaceProgram(d.Files, d.Git, r.Root, "kit", body)}
-	for _, name := range slices.Sorted(maps.Keys(r.Lock.Tools)) {
-		f, err := file(d, r, name)
+	programs := map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(r.Lock.Pins)) {
+		f, err := lockedFile(d, r, key)
 		if err != nil {
 			return plan.Plan{}, err
 		}
-		dir, _ := programOf(cache, f)
-		ops = append(ops, fetch{d, name, f, dir}, plan.Place(d.Files, d.Git, r.Root, "bin/"+name, nil, "../kit"))
+		ops = append(ops, fetch{d, key, f, cache})
+		for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
+			programs[name] = true
+			ops = append(ops, plan.Place(d.Files, d.Git, r.Root, "bin/"+name, nil, "../kit"))
+		}
 	}
 	for _, name := range placed {
-		if tool, ok := strings.CutPrefix(name, "bin/"); ok && r.Lock.Tools[tool].Version == "" {
+		if program, ok := strings.CutPrefix(name, "bin/"); ok && !programs[program] {
 			ops = append(ops, plan.Unplace(d.Files, d.Git, r.Root, name))
 		}
 	}
@@ -209,13 +263,13 @@ func Fetch(ctx context.Context, d Desk, r Repo) (plan.Plan, error) {
 	return plan.Plan{Act: "tools fetch", Operations: ops}, nil
 }
 
-// checked gives the path of a tool's program in the cache, fetched where it is not yet, once its digest is the one
-// the lock names.
+// checked gives the path of a program in the cache, by its name, fetched where it is not yet, once its digest is the
+// one the lock names.
 func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	if err := Allowed(ctx, d, r); err != nil {
 		return "", err
 	}
-	f, err := file(d, r, name)
+	p, err := programNamed(d, r, name)
 	if err != nil {
 		return "", err
 	}
@@ -223,14 +277,14 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, program := programOf(cache, f)
+	dir, program := programOf(cache, name, p)
 	// The stamps are kept with what the person trusts, and not in the cache, which is restored in CI or shared at
 	// times: a stamp is the machine's own, of a file in its place.
 	state, err := d.Machine.State()
 	if err != nil {
 		return "", err
 	}
-	record := state + "/checked/" + hexOf(f.ProgramDigest)
+	record := state + "/checked/" + hexOf(p.Digest)
 	stamp, err := d.Files.Stamp(program)
 	if errors.Is(err, fs.ErrNotExist) {
 		var p plan.Plan
@@ -252,9 +306,9 @@ func checked(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if got := digestOf(body); got != f.ProgramDigest {
+	if got := digestOf(body); got != p.Digest {
 		return "", fmt.Errorf("%s is not the program kit.lock names: its digest is %s, and kit.lock names %s. "+
-			"Something changed the cache: remove %s, and kit fetches it again", program, got, f.ProgramDigest, dir)
+			"Something changed the cache: remove %s, and kit fetches it again", program, got, p.Digest, dir)
 	}
 	// The stamp was taken before the program was read, so a change since then makes it another stamp. A stamp that
 	// is new is not kept, since a coarse clock can stamp two changes within one tick alike. And kit keeps a stamp
@@ -272,7 +326,7 @@ const settled = 2 * time.Second
 // stamped is what kit keeps of a program once it holds the digest the lock names: its path, and its stamp.
 func stamped(program string, s ports.Stamp) string { return program + "\n" + s.Of + "\n" }
 
-// Path gives the path of a tool's program in the cache, fetched and checked.
+// Path gives the path of a program in the cache, by its name, fetched and checked.
 func Path(ctx context.Context, d Desk, r Repo, name string) (string, error) {
 	return checked(ctx, d, r, name)
 }
@@ -304,7 +358,7 @@ func RunTool(ctx context.Context, d Desk, argv0 string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := file(d, r, path.Base(argv0)); err != nil {
+	if _, err := programNamed(d, r, path.Base(argv0)); err != nil {
 		return err
 	}
 	if r.Common, err = d.Git.Common(root); err != nil {
@@ -335,13 +389,19 @@ func Exec(ctx context.Context, d Desk, r Repo, argv []string, said io.Writer) er
 		return err
 	}
 	run := cache + "/runs/" + hexOf(digestOf(append(r.Lock.JSON(), d.Machine.Platform()...)))
-	for _, name := range slices.Sorted(maps.Keys(r.Lock.Tools)) {
-		program, err := checked(ctx, d, r, name)
-		if err == nil {
-			err = linked(d.Files, program, run+"/"+name)
-		}
+	for _, key := range slices.Sorted(maps.Keys(r.Lock.Pins)) {
+		f, err := lockedFile(d, r, key)
 		if err != nil {
 			return err
+		}
+		for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
+			program, err := checked(ctx, d, r, name)
+			if err == nil {
+				err = linked(d.Files, program, run+"/"+name)
+			}
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return d.Processes.Replace(ports.Cmd{Path: argv[0], Args: argv[1:], Env: withPath(d.Machine.Environ(), run)})
@@ -395,18 +455,20 @@ func Env(shell, root string) (string, error) {
 // quote quotes a word for a shell.
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// Listed is one tool a repository's work runs with: where it is pinned, and how it stands on this machine.
+// Listed is one tool a repository's work runs with: where it is pinned, the kind of source kit fetches it from, where
+// kit does, and how it stands on this machine.
 type Listed struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Where   string `json:"where"` // "kit.yml", "go.mod", or the file of mise's that pins it
+	Source  string `json:"source,omitempty"`
 	State   string `json:"state"`
 }
 
 var goToolchain = regexp.MustCompile(`(?m)^toolchain go(\S+)`)
 
-// Tools lists the tools a repository's work runs with: those kit.yml pins, and Go, which go.mod's toolchain line
-// pins, sorted by name.
+// Tools lists the tools a repository's work runs with: those kit.yml pins, by their pins' keys, and Go, which go.mod's
+// toolchain line pins, sorted by name.
 func Tools(d Desk, r Repo) ([]Listed, error) {
 	var listed []Listed
 	gomod, err := read(d.Files, r.Root+"/go.mod")
@@ -414,7 +476,7 @@ func Tools(d Desk, r Repo) ([]Listed, error) {
 		return nil, err
 	}
 	if m := goToolchain.FindSubmatch(gomod); m != nil {
-		listed = append(listed, Listed{"go", string(m[1]), "go.mod", "Go fetches it, and checks it against its own checksum database"})
+		listed = append(listed, Listed{Name: "go", Version: string(m[1]), Where: "go.mod", State: "Go fetches it, and checks it against its own checksum database"})
 	}
 	cache, err := d.Machine.Cache()
 	if err != nil {
@@ -431,33 +493,44 @@ func Tools(d Desk, r Repo) ([]Listed, error) {
 			break
 		}
 		for name, version := range tools {
-			listed = append(listed, Listed{name, version, config, "mise fetches it"})
+			listed = append(listed, Listed{Name: name, Version: version, Where: config, State: "mise fetches it"})
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
 	for _, pin := range r.Pins {
-		state := "not fetched here"
-		f, err := file(d, r, pin.Name)
-		_, program := programOf(cache, f)
-		switch body, readErr := d.Files.Read(program); {
-		case err != nil:
-			state = strings.Replace(err.Error(), "of "+pin.Name+" ", "of it ", 1)
-		case readErr != nil:
-		case digestOf(body) == f.ProgramDigest:
-			state = "fetched here, and checked"
-		default:
-			state = "fetched here, and not what kit.lock names"
-		}
-		for _, f := range r.Lock.Tools[pin.Name].Files {
+		state := fetchedHere(d, r, cache, pin.Key())
+		for _, f := range r.Lock.Pins[pin.Key()].Files {
 			if len(f.Confirmed) == 0 {
 				state += "; nothing confirmed a file's digest but kit's own download"
 				break
 			}
 		}
-		listed = append(listed, Listed{pin.Name, pin.Version, "kit.yml", state})
+		listed = append(listed, Listed{pin.Key(), pin.Version, "kit.yml", r.Sources[pin.Source].Kind(), state})
 	}
 	slices.SortFunc(listed, func(a, b Listed) int { return strings.Compare(a.Name, b.Name) })
 	return listed, nil
+}
+
+// fetchedHere says how a pin's programs stand in this machine's cache: each fetched and holding its digest, or not.
+func fetchedHere(d Desk, r Repo, cache, key string) string {
+	if _, ok := r.Lock.Pins[key]; !ok {
+		return "kit.lock holds none of it: kit tools lock locks it"
+	}
+	f, err := lockedFile(d, r, key)
+	if err != nil {
+		return strings.Replace(err.Error(), "of "+key+" ", "of it ", 1)
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
+		_, program := programOf(cache, name, f.Programs[name])
+		body, err := d.Files.Read(program)
+		switch {
+		case err != nil:
+			return "not fetched here"
+		case digestOf(body) != f.Programs[name].Digest:
+			return "fetched here, and not what kit.lock names"
+		}
+	}
+	return "fetched here, and checked"
 }

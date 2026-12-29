@@ -11,12 +11,13 @@ import (
 	"testing"
 )
 
-// lockOf writes a kit.lock that names a program's digest for this machine's platform, and gives its path.
-func lockOf(t *testing.T, tool string, program []byte) string {
+// lockOf writes a kit.lock whose pin names a program's digest, as shellcheck, for this machine's platform, and gives
+// its path.
+func lockOf(t *testing.T, pin string, program []byte) string {
 	t.Helper()
 	sum := sha256.Sum256(program)
-	text := `{"tools": {"` + tool + `": {"version": "1", "files": {"` + runtime.GOOS + "/" + runtime.GOARCH +
-		`": {"program_digest": "sha256:` + hex.EncodeToString(sum[:]) + `"}}}}}`
+	text := `{"version": 2, "pins": {"` + pin + `": {"version": "1", "files": {"` + runtime.GOOS + "/" + runtime.GOARCH +
+		`": {"programs": {"shellcheck": {"path": "d/shellcheck", "digest": "sha256:` + hex.EncodeToString(sum[:]) + `"}}}}}}}`
 	path := filepath.Join(t.TempDir(), "kit.lock")
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -40,18 +41,18 @@ func check(options ...string) (int, string) {
 	return code, out.String()
 }
 
-func TestTheJudgeTakesAProgramTheLockHolds(t *testing.T) {
+func TestProgramIsJudgedByItsPin(t *testing.T) {
 	program := programAt(t, "the program")
-	code, out := check("--program="+program, "--tool=shellcheck", "--lock="+lockOf(t, "shellcheck", []byte("the program")))
-	if code != 0 || out != "gate: shellcheck: ok: "+program+" is the program kit.lock names\n" {
+	code, out := check("--program="+program, "--pin=kit:shellcheck", "--lock="+lockOf(t, "kit:shellcheck", []byte("the program")))
+	if code != 0 || out != "gate: kit:shellcheck: ok: "+program+" is the program shellcheck kit.lock names\n" {
 		t.Errorf("run = %d, %q", code, out)
 	}
 }
 
 func TestTheJudgeRefusesAProgramWhoseDigestTheLockDoesNotHold(t *testing.T) {
 	program := programAt(t, "another program")
-	code, out := check("--program="+program, "--tool=shellcheck", "--lock="+lockOf(t, "shellcheck", []byte("the program")))
-	if code != 1 || !strings.HasPrefix(out, "gate: shellcheck: refused: "+program+" has the digest sha256:") ||
+	code, out := check("--program="+program, "--pin=kit:shellcheck", "--lock="+lockOf(t, "kit:shellcheck", []byte("the program")))
+	if code != 1 || !strings.HasPrefix(out, "gate: kit:shellcheck: refused: "+program+" has the digest sha256:") ||
 		!strings.Contains(out, ", and kit.lock names sha256:") {
 		t.Errorf("run = %d, %q", code, out)
 	}
@@ -59,16 +60,21 @@ func TestTheJudgeRefusesAProgramWhoseDigestTheLockDoesNotHold(t *testing.T) {
 
 func TestTheJudgeCannotJudgeWhatItCannotRead(t *testing.T) {
 	program := programAt(t, "the program")
-	lock := lockOf(t, "shellcheck", []byte("the program"))
+	lock := lockOf(t, "kit:shellcheck", []byte("the program"))
+	other := filepath.Join(filepath.Dir(program), "lychee")
+	os.WriteFile(other, []byte("the program"), 0o755)
 	for _, c := range []struct {
 		options []string
 		want    string
 	}{
-		{[]string{"--program=" + program, "--tool=shellcheck"}, "usage: gate --program=<path> --tool=<name> --lock=<kit.lock>"},
-		{[]string{"--program=/none", "--tool=shellcheck", "--lock=" + lock}, "gate: shellcheck: open /none"},
-		{[]string{"--program=" + program, "--tool=shellcheck", "--lock=/none"}, "gate: shellcheck: open /none"},
-		{[]string{"--program=" + program, "--tool=lychee", "--lock=" + lock}, "gate: lychee: kit.lock holds no file of lychee for " + runtime.GOOS},
-		{[]string{"--program=" + program, "--tool=shellcheck", "--lock=" + programAt(t, "not json")}, "gate: shellcheck: kit.lock: "},
+		{[]string{"--program=" + program, "--pin=kit:shellcheck"}, "usage: gate --program=<path> --pin=<source:id> --lock=<kit.lock>"},
+		{[]string{"--program=/none", "--pin=kit:shellcheck", "--lock=" + lock}, "gate: kit:shellcheck: open /none"},
+		{[]string{"--program=" + program, "--pin=kit:shellcheck", "--lock=/none"}, "gate: kit:shellcheck: open /none"},
+		{[]string{"--program=" + program, "--pin=kit:lychee", "--lock=" + lock},
+			"gate: kit:lychee: kit.lock holds no program shellcheck of kit:lychee for " + runtime.GOOS},
+		{[]string{"--program=" + other, "--pin=kit:shellcheck", "--lock=" + lock},
+			"gate: kit:shellcheck: kit.lock holds no program lychee of kit:shellcheck for " + runtime.GOOS},
+		{[]string{"--program=" + program, "--pin=kit:shellcheck", "--lock=" + programAt(t, "not json")}, "gate: kit:shellcheck: kit.lock: "},
 	} {
 		code, out := check(c.options...)
 		if code != 2 || !strings.HasPrefix(out, c.want) {

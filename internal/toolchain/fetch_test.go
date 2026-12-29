@@ -16,13 +16,13 @@ import (
 // /usr/bin/kit.
 func pinned(t *testing.T) Desk {
 	t.Helper()
-	d, list := desk(t)
+	d := desk(t)
 	d.Machine = &fake.Machine{OS: "linux", Arch: "amd64", CacheDir: "/cache/kit", StateDir: "/state/kit", Kit: "/usr/bin/kit",
 		Env: []string{"HOME=/home/a", "PATH=/usr/bin"}}
 	d.Processes = &fake.Processes{}
 	d.Once = true // these tests are of fetching and running; trust's own are in trust_test.go
 	d.Files.Write("/usr/bin/kit", []byte("kit itself"), 0o755)
-	p, _, err := Add(ctx, d, open(t, d), list, "shellcheck@0.11.0", false)
+	p, _, err := Add(ctx, d, open(t, d), "kit:shellcheck@0.11.0", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +44,8 @@ func hydrate(t *testing.T, d Desk) {
 // program gives where the cache keeps shellcheck's program for linux/amd64.
 func program(t *testing.T, d Desk) string {
 	t.Helper()
-	f := open(t, d).Lock.Tools["shellcheck"].Files["linux/amd64"]
-	return "/cache/kit/tools/" + strings.TrimPrefix(f.ProgramDigest, "sha256:") + "/shellcheck"
+	f := open(t, d).Lock.Pins["kit:shellcheck"].Files["linux/amd64"]
+	return "/cache/kit/tools/" + strings.TrimPrefix(f.Programs["shellcheck"].Digest, "sha256:") + "/shellcheck"
 }
 
 func TestFetchNamesAFolderForItsDigestOnlyWhenWhole(t *testing.T) {
@@ -163,19 +163,11 @@ func TestALinkStillLeadsToKitOnceTheCacheIsCleared(t *testing.T) {
 	}
 }
 
-func TestTwoToolsFromOneArchiveAreEachKeptWhole(t *testing.T) {
+func TestTwoProgramsFromOneArchiveAreEachKeptWhole(t *testing.T) {
 	d := pinned(t)
 	lock := open(t, d).Lock
-	second := lock.Tools["shellcheck"]
-	f := second.Files["linux/amd64"]
-	body := d.Downloads.(*forge).files[f.URL]
-	archive := tgz(t, map[string]string{"shellcheck-v0.11.0/shellcheck": "shellcheck 0.11.0 for linux/amd64", "shellcheck-v0.11.0/README.txt": "read me"})
-	if digestOf(archive) != digestOf(body) {
-		t.Fatal("the forge's archive is not the one this test rebuilds")
-	}
-	f.Program, f.ProgramDigest = "shellcheck-v0.11.0/README.txt", digestOf([]byte("read me"))
-	second.Files = map[Platform]LockedFile{"linux/amd64": f}
-	lock.Tools["readme"] = second
+	f := lock.Pins["kit:shellcheck"].Files["linux/amd64"]
+	f.Programs["readme"] = LockedProgram{"shellcheck-v0.11.0/README.txt", digestOf([]byte("read me"))}
 	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
 	hydrate(t, d)
 	for _, name := range []string{"shellcheck", "readme"} {
@@ -183,12 +175,28 @@ func TestTwoToolsFromOneArchiveAreEachKeptWhole(t *testing.T) {
 			t.Errorf("Path(%s) gave %v", name, err)
 		}
 	}
+	if got, _ := d.Files.ReadLink("/r/.kit/bin/readme"); got != "../kit" {
+		t.Errorf(".kit/bin/readme leads to %q; want ../kit", got)
+	}
+	// Fetched again, each program is whole already, and the forge is not asked.
+	d.Downloads = failingDownloads{}
+	hydrate(t, d)
+	// One program of the two gone from the cache is fetched again alone.
+	readme, _ := Path(ctx, d, open(t, d), "readme")
+	d.Files.(*fake.Files).Chmod(readme, 0o644)
+	d.Files.Remove(readme)
+	d.Files.Remove(strings.TrimSuffix(readme, "/readme"))
+	d.Downloads = d.Releases.(*forge)
+	hydrate(t, d)
+	if got, _ := d.Files.Read(readme); string(got) != "read me" {
+		t.Errorf("the program fetched again holds %q", got)
+	}
 }
 
 func TestFetchTakesOutTheLinkOfAToolNoLongerPinned(t *testing.T) {
 	d := pinned(t)
 	hydrate(t, d)
-	d.Files.Write("/r/kit.lock", []byte("{\"tools\": {}}\n"), 0o644)
+	d.Files.Write("/r/kit.lock", []byte("{\"version\": 2, \"pins\": {}}\n"), 0o644)
 	hydrate(t, d)
 	if _, err := d.Files.Stat("/r/.kit/bin/shellcheck"); err == nil {
 		t.Error("the link of a tool no longer pinned is still there")
@@ -204,7 +212,7 @@ func TestFetchTakesOutTheLinkOfAToolNoLongerPinned(t *testing.T) {
 
 func TestFetchRefusesADownloadThatIsNotWhatTheLockNames(t *testing.T) {
 	d := pinned(t)
-	f := open(t, d).Lock.Tools["shellcheck"].Files["linux/amd64"]
+	f := open(t, d).Lock.Pins["kit:shellcheck"].Files["linux/amd64"]
 	d.Downloads.(*forge).files[f.URL] = []byte("other bytes")
 	p, _ := Fetch(ctx, d, open(t, d))
 	if r := plan.Hydrate(ctx, p); r.Err == nil || !strings.Contains(r.Err.Error(), "kit.lock names "+f.Digest) {
@@ -212,10 +220,9 @@ func TestFetchRefusesADownloadThatIsNotWhatTheLockNames(t *testing.T) {
 	}
 	d.Downloads.(*forge).files[f.URL] = tgz(t, map[string]string{"shellcheck-v0.11.0/shellcheck": "another program"})
 	lock := open(t, d).Lock
-	l := lock.Tools["shellcheck"]
+	l := lock.Pins["kit:shellcheck"]
 	f.Digest = digestOf(d.Downloads.(*forge).files[f.URL])
 	l.Files["linux/amd64"] = f
-	lock.Tools["shellcheck"] = l
 	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
 	p, _ = Fetch(ctx, d, open(t, d))
 	if r := plan.Hydrate(ctx, p); r.Err == nil || !strings.Contains(r.Err.Error(), "is not the program kit.lock names") {
@@ -235,7 +242,7 @@ func TestFetchRefusesADownloadThatIsNotWhatTheLockNames(t *testing.T) {
 func TestFetchSaysWhatStandsInItsWay(t *testing.T) {
 	d := pinned(t)
 	d.Machine.(*fake.Machine).Arch = "riscv64"
-	if _, err := Fetch(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "holds no file of shellcheck for linux/riscv64") {
+	if _, err := Fetch(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "holds no file of kit:shellcheck for linux/riscv64") {
 		t.Errorf("Fetch on a platform the lock does not cover gave %v", err)
 	}
 	d.Machine.(*fake.Machine).Arch = "amd64"
@@ -356,7 +363,7 @@ func TestRunToolSaysWhatStandsInItsWay(t *testing.T) {
 	for _, c := range []struct {
 		argv0, want string
 	}{
-		{"/r/.kit/bin/lychee", "holds no lychee"},
+		{"/r/.kit/bin/lychee", "holds no program lychee"},
 		{"/elsewhere/.kit/bin/shellcheck", "/elsewhere"},
 	} {
 		if err := RunTool(ctx, d, c.argv0, nil); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -377,9 +384,14 @@ func TestRunToolSaysWhatStandsInItsWay(t *testing.T) {
 		t.Error("RunTool with no cache gave no error")
 	}
 	d.Machine.(*fake.Machine).Err = nil
-	d.Files.Write("/r/kit.lock", []byte("{\"tools\": 1}\n"), 0o644)
+	d.Files.Write("/r/kit.lock", []byte("{\"version\": 2, \"pins\": 1}\n"), 0o644)
 	if err := RunTool(ctx, d, "/r/.kit/bin/shellcheck", nil); err == nil || !strings.HasPrefix(err.Error(), "kit.lock:") {
 		t.Errorf("RunTool with a broken lock gave %v", err)
+	}
+	d.Files.Write("/r/kit.lock", []byte("{\"tools\": {}}\n"), 0o644)
+	if err := RunTool(ctx, d, "/r/.kit/bin/shellcheck", nil); err == nil ||
+		err.Error() != "kit.lock at /r is of its first shape, keyed by tools' names: kit tools lock makes it again" {
+		t.Errorf("RunTool with a lock of the first shape gave %v", err)
 	}
 	d.Files.Write("/r/kit.lock", open(t, pinned(t)).Lock.JSON(), 0o644)
 	d.Git = &fake.Git{Err: errors.New("not a clone")}
@@ -446,6 +458,11 @@ func TestExecRunsTheCommandWithThePinnedToolsFirstOnThePath(t *testing.T) {
 	if err := Exec(ctx, d, open(t, d), []string{"x"}, nil); err == nil {
 		t.Error("Exec that cannot make its link gave no error")
 	}
+	d.Machine.(*fake.Machine).Arch = "riscv64"
+	if err := Exec(ctx, d, open(t, d), []string{"x"}, nil); err == nil || !strings.Contains(err.Error(), "linux/riscv64") {
+		t.Errorf("Exec on a platform the lock does not cover gave %v", err)
+	}
+	d.Machine.(*fake.Machine).Arch = "amd64"
 	d.Downloads = failingDownloads{}
 	d.Files = fake.NewFiles()
 	d.Files.Write("/usr/bin/kit", []byte("kit"), 0o755)
@@ -465,7 +482,7 @@ func TestToolsListsEachToolWhereItIsPinned(t *testing.T) {
 	got, err := Tools(d, open(t, d))
 	want := []Listed{
 		{Name: "go", Version: "1.27.4", Where: "go.mod", State: "Go fetches it, and checks it against its own checksum database"},
-		{Name: "shellcheck", Version: "0.11.0", Where: "kit.yml", State: "not fetched here"},
+		{Name: "kit:shellcheck", Version: "0.11.0", Where: "kit.yml", Source: "kit", State: "not fetched here"},
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("Tools = %+v, %v; want %+v", got, err, want)
@@ -480,14 +497,17 @@ func TestToolsListsEachToolWhereItIsPinned(t *testing.T) {
 		t.Errorf("Tools gave %+v; want shellcheck not what the lock names", got[1])
 	}
 	lock := open(t, d).Lock
-	l := lock.Tools["shellcheck"]
+	l := lock.Pins["kit:shellcheck"]
 	f := l.Files["darwin/arm64"]
 	f.Confirmed = []string{}
 	l.Files["darwin/arm64"] = f
-	lock.Tools["shellcheck"] = l
 	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
 	if got, _ := Tools(d, open(t, d)); !strings.HasSuffix(got[1].State, "; nothing confirmed a file's digest but kit's own download") {
 		t.Errorf("Tools gave %+v; want it to say nothing confirmed a file", got[1])
+	}
+	d.Files.Write("/r/kit.lock", []byte("{\"version\": 2, \"pins\": {}}\n"), 0o644)
+	if got, _ := Tools(d, open(t, d)); got[1].State != "kit.lock holds none of it: kit tools lock locks it" {
+		t.Errorf("Tools of a pin the lock does not hold gave %+v", got[1])
 	}
 	d.Files.Write("/r/kit.lock", open(t, pinned(t)).Lock.JSON(), 0o644)
 	d.Files.Write("/r/go.mod", []byte("module x\n\ngo 1.27\n"), 0o644)
@@ -513,7 +533,7 @@ func TestPathGivesTheProgramOnceItIsFetchedAndChecked(t *testing.T) {
 	if err != nil || got != program(t, d) {
 		t.Errorf("Path = %q, %v; want %q", got, err, program(t, d))
 	}
-	if _, err := Path(ctx, d, open(t, d), "lychee"); err == nil || !strings.Contains(err.Error(), "holds no lychee") {
+	if _, err := Path(ctx, d, open(t, d), "lychee"); err == nil || !strings.Contains(err.Error(), "holds no program lychee") {
 		t.Errorf("Path of a tool not pinned gave %v", err)
 	}
 }

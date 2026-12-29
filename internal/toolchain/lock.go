@@ -1,35 +1,55 @@
+// Package toolchain holds the tools a repository pins: the lock in kit.lock, the check that holds kit.yml's pins and
+// the lock to each other, the cache, and the acts that pin, lock, fetch, and run them. Where a tool comes from is the
+// sources package's. It reads and writes only through ports. It may import model, data, ports, plan, and sources.
 package toolchain
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 
 	"github.com/empowerite/kit/internal/data"
+	"github.com/empowerite/kit/internal/sources"
 )
 
-// Lock is kit.lock: each tool kit.yml pins, locked for every platform.
+// lockVersion is the version of kit.lock that kit writes: the second, keyed by pin. The first was keyed by tools'
+// names, before each pin named its source.
+const lockVersion = 2
+
+// Lock is kit.lock: each tool kit.yml pins, by its pin's key, locked for every platform.
 type Lock struct {
-	Tools map[string]Locked `yaml:"tools" json:"tools"`
+	Version int               `json:"version"`
+	Pins    map[string]Locked `json:"pins"`
 }
 
-// Locked is one tool, locked: its version, the entry it was made from, and its file for each platform.
+// Locked is one tool, locked: the pin as kit.yml wrote it, the version kit locked, what its source held of it then,
+// the entry it was made from, and its file for each platform.
 type Locked struct {
-	Version string                  `yaml:"version" json:"version"`
-	Entry   Entry                   `yaml:"entry" json:"entry"`
-	Files   map[Platform]LockedFile `yaml:"files" json:"files"`
+	Pin     string                          `json:"pin"`
+	Version string                          `json:"version"`
+	Source  sources.Read                    `json:"source"`
+	Entry   sources.Entry                   `json:"entry"`
+	Files   map[sources.Platform]LockedFile `json:"files"`
 }
 
-// LockedFile is the file of one platform: where it is downloaded from, its sha256, the program's path in it and the
-// program's own sha256, and what confirmed the file's digest beside kit's own download: "github", "published", or
-// nothing, where it was pinned with --unconfirmed.
+// LockedFile is the file of one platform: where it is downloaded from, its sha256, each program in it, by its name,
+// and what confirmed the file's digest beside kit's own download: "github", "published", or nothing, where it was
+// pinned with --unconfirmed.
 type LockedFile struct {
-	URL           string   `yaml:"url" json:"url"`
-	Digest        string   `yaml:"digest" json:"digest"`
-	Program       string   `yaml:"program" json:"program"`
-	ProgramDigest string   `yaml:"program_digest" json:"program_digest"`
-	Confirmed     []string `yaml:"confirmed" json:"confirmed"`
+	URL       string                   `json:"url"`
+	Digest    string                   `json:"digest"`
+	Programs  map[string]LockedProgram `json:"programs"`
+	Confirmed []string                 `json:"confirmed"`
+}
+
+// LockedProgram is one program in a file: its path there, and its own sha256.
+type LockedProgram struct {
+	Path   string `json:"path"`
+	Digest string `json:"digest"`
 }
 
 // Finding is one thing a check finds wrong: where, what, why it breaks "the same tools", and the fix.
@@ -40,13 +60,23 @@ type Finding struct {
 	Fix   string `json:"fix"`
 }
 
-// ReadLock reads kit.lock. A lock that is absent locks nothing.
+// ReadLock reads kit.lock. A lock that is absent locks nothing. A lock of the first version locks nothing kit can
+// run, and says so as its Version.
 func ReadLock(text []byte) (Lock, error) {
-	lock := Lock{Tools: map[string]Locked{}}
+	lock := Lock{Version: lockVersion, Pins: map[string]Locked{}}
 	if len(text) == 0 {
 		return lock, nil
 	}
-	err := data.Decode(data.Source{Name: "kit.lock", Text: text}, "lock", &lock)
+	var top map[string]json.RawMessage
+	if json.Unmarshal(text, &top) == nil && top["tools"] != nil && top["version"] == nil {
+		lock.Version = 1
+		return lock, nil
+	}
+	var checked any
+	if err := data.Decode(data.Source{Name: "kit.lock", Text: text}, "lock", &checked); err != nil {
+		return lock, err
+	}
+	err := json.Unmarshal(text, &lock)
 	return lock, err
 }
 
@@ -56,75 +86,97 @@ func (l Lock) JSON() []byte {
 	return append(text, '\n')
 }
 
-// EntryOf gives the entry a pin is fetched by: the repository's own, or else kit's list's.
-func EntryOf(pin Pin, list map[string]Entry) Entry {
-	if pin.Entry != nil {
-		return *pin.Entry
-	}
-	return list[pin.Name]
-}
-
-// CheckLock holds kit.yml's pins and kit.lock to each other: every pin is locked at its version, from the entry in
-// use, with a file and both digests for every platform, each file the one its entry names, and the lock holds nothing
-// else.
-func CheckLock(pins []Pin, list map[string]Entry, lock Lock) []Finding {
+// CheckLock holds kit.yml's pins and kit.lock to each other: every pin is locked, as kit.yml pins it, from what its
+// source holds now, with a file and every digest for every platform, each file and program the one its entry names,
+// and the lock holds nothing else. What a source cannot say of a tool is an error; a tool it does not hold is a
+// finding.
+func CheckLock(ctx context.Context, open map[string]sources.Source, pins []sources.Pin, lock Lock) ([]Finding, error) {
 	var found []Finding
 	relock := func(what, why string) {
 		found = append(found, Finding{"kit.lock", what, why, "kit tools lock"})
 	}
+	if lock.Version == 1 {
+		relock("kit.lock is of its first shape, keyed by tools' names", "kit reads a lock keyed by pins, each of which names its source")
+		return found, nil
+	}
 	pinned := map[string]bool{}
 	for _, pin := range pins {
-		pinned[pin.Name] = true
-		entry := EntryOf(pin, list)
-		if pin.Entry == nil && list[pin.Name].GitHub == "" {
-			found = append(found, Finding{"kit.yml", "kit's list holds no " + pin.Name,
-				"kit cannot say where its releases are, so it cannot fetch it",
-				"give its entry under tools: in kit.yml, in the shape kit data show tools gives, or pin a tool the list holds"})
+		pinned[pin.Key()] = true
+		src := open[pin.Source]
+		read, err := src.Read(ctx, pin.ID)
+		var none *sources.NoEntry
+		if errors.As(err, &none) {
+			found = append(found, Finding{"kit.yml", err.Error(), "kit cannot say where its releases are, so it cannot fetch it",
+				"pin it from a source that holds it, or give its entry in a source of the kind github"})
 			continue
 		}
-		l, ok := lock.Tools[pin.Name]
-		switch {
-		case !ok:
-			relock("kit.lock holds no "+pin.Name, "kit.yml pins it, and no digest says which bytes to run")
-			continue
-		case l.Version != pin.Version:
-			relock(fmt.Sprintf("kit.lock holds %s %s, and kit.yml pins %s", pin.Name, l.Version, pin.Version),
-				"a desk and CI would not agree on the version to run")
-			continue
-		case !reflect.DeepEqual(l.Entry, entry):
-			relock("kit.lock was made from an entry of "+pin.Name+" that is no longer the one in use",
-				"the files the lock names are not those the entry now names")
+		if err != nil {
+			return nil, err
+		}
+		l, ok := lock.Pins[pin.Key()]
+		if !ok {
+			relock("kit.lock holds no "+pin.Key(), "kit.yml pins it, and no digest says which bytes to run")
 			continue
 		}
-		tag := expand(entry.Tag, pin.Version, "")
-		for _, p := range Platforms {
-			f, ok := l.Files[p]
-			file := expand(entry.Files[p], pin.Version, "")
+		if l.Pin != pin.String() {
+			relock(fmt.Sprintf("kit.lock holds %s, and kit.yml pins %s", l.Pin, pin), "a desk and CI would not agree on the version to run")
+			continue
+		}
+		entry, err := src.Entry(ctx, pin.ID, l.Version)
+		if err != nil {
+			return nil, err
+		}
+		if l.Source != read || !reflect.DeepEqual(l.Entry, entry) {
+			relock(fmt.Sprintf("kit.lock was made from what the source %s held of %s then, and it holds another entry now",
+				pin.Source, pin.ID), "the files the lock names are not those the entry now names")
+			continue
+		}
+		found = append(found, checkFiles(pin.Key(), entry, l)...)
+	}
+	for _, key := range slices.Sorted(maps.Keys(lock.Pins)) {
+		if !pinned[key] {
+			relock("kit.lock holds "+key+", which kit.yml does not pin", "the lock says more than the pins do")
+		}
+	}
+	return found, nil
+}
+
+// checkFiles holds each platform's file of a lock to its entry: the file the entry names, by its address, and each
+// program it names, at its path, with its digest, and no other.
+func checkFiles(key string, entry sources.Entry, l Locked) []Finding {
+	var found []Finding
+	relock := func(why, format string, a ...any) {
+		found = append(found, Finding{"kit.lock", fmt.Sprintf(format, a...), why, "kit tools lock"})
+	}
+	for _, p := range sources.Platforms {
+		f, ok := l.Files[p]
+		want := entry.Files[p]
+		if !ok || f.URL == "" || f.Digest == "" {
+			relock("a machine of that platform has nothing to fetch", "kit.lock holds no file of %s for %s", key, p)
+			continue
+		}
+		if f.URL != want.URL {
+			relock("the lock would fetch what no pin names; its digest holds the bytes, and not where they come from",
+				"kit.lock fetches %s for %s from %s, which is not the file its entry names", key, p, f.URL)
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(want.Programs)) {
+			got := f.Programs[name]
 			switch {
-			case !ok || f.URL == "" || f.Digest == "":
-				relock(fmt.Sprintf("kit.lock holds no file of %s for %s", pin.Name, p),
-					"a machine of that platform has nothing to fetch")
-			case !released(f.URL, entry.GitHub, tag, file):
-				relock(fmt.Sprintf("kit.lock fetches %s for %s from %s, which is not the file its entry names", pin.Name, p, f.URL),
-					"the lock would fetch what no pin names; its digest holds the bytes, and not where they come from")
-			case f.Program != expand(entry.Program, pin.Version, file):
-				relock(fmt.Sprintf("kit.lock runs %s for %s from %s in its file, and its entry names %s", pin.Name, p,
-					f.Program, expand(entry.Program, pin.Version, file)), "the lock would run what no pin names")
-			case f.ProgramDigest == "":
-				relock(fmt.Sprintf("kit.lock holds no digest of %s's program for %s", pin.Name, p),
-					"kit cannot check the program before it runs it")
+			case got.Path != want.Programs[name]:
+				relock("the lock would run what no pin names", "kit.lock runs %s's program %s for %s from %s in its file, "+
+					"and its entry names %s", key, name, p, got.Path, want.Programs[name])
+			case got.Digest == "":
+				relock("kit cannot check the program before it runs it", "kit.lock holds no digest of %s's program %s for %s",
+					key, name, p)
 			}
 		}
-	}
-	var extra []string
-	for name := range lock.Tools {
-		if !pinned[name] {
-			extra = append(extra, name)
+		for _, name := range slices.Sorted(maps.Keys(f.Programs)) {
+			if _, ok := want.Programs[name]; !ok {
+				relock("the lock would run what no pin names", "kit.lock runs %s's program %s for %s, which its entry does not name",
+					key, name, p)
+			}
 		}
-	}
-	slices.Sort(extra)
-	for _, name := range extra {
-		relock("kit.lock holds "+name+", which kit.yml does not pin", "the lock says more than the pins do")
 	}
 	return found
 }

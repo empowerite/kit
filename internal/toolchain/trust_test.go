@@ -77,34 +77,34 @@ func TestTrustHoldsSeveralDigestsAtOnce(t *testing.T) {
 func TestAChangedPinAsksAgainAndSaysWhatChanged(t *testing.T) {
 	d := pinned(t)
 	d.Once = false
-	if changes := trust(t, d); !strings.Contains(strings.Join(changes, "\n"), "shellcheck 0.11.0 is new, from:") {
+	if changes := trust(t, d); !strings.Contains(strings.Join(changes, "\n"), "kit:shellcheck 0.11.0 is new, from:") {
 		t.Errorf("the first trust said %q; want shellcheck named as new", changes)
 	}
 	lock := open(t, d).Lock
-	l := lock.Tools["shellcheck"]
+	l := lock.Pins["kit:shellcheck"]
 	l.Version = "0.12.0"
 	f := l.Files["linux/amd64"]
 	f.URL = "https://example.com/elsewhere.tar.gz"
 	l.Files["linux/amd64"] = f
-	lock.Tools["shellcheck"] = l
-	lock.Tools["lychee"] = l
+	lock.Pins["kit:shellcheck"] = l
+	lock.Pins["kit:lychee"] = l
 	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
 	if err := Allowed(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "has changed since") {
 		t.Errorf("Allowed gave %v; want that what was trusted has changed", err)
 	}
 	_, changes, _ := TrustPlan(ctx, d, open(t, d))
 	said := strings.Join(changes, "\n")
-	for _, want := range []string{"shellcheck 0.12.0, which was 0.11.0, from:", "https://example.com/elsewhere.tar.gz",
-		"lychee 0.12.0 is new, from:", "kit.lock changed"} {
+	for _, want := range []string{"kit:shellcheck 0.12.0, which was 0.11.0, from:", "https://example.com/elsewhere.tar.gz",
+		"kit:lychee 0.12.0 is new, from:", "kit.lock changed"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("TrustPlan said %q; want %q", said, want)
 		}
 	}
-	delete(lock.Tools, "shellcheck")
+	delete(lock.Pins, "kit:shellcheck")
 	d.Files.Write("/r/kit.lock", lock.JSON(), 0o644)
 	d.Files.Remove("/r/kit.yml")
 	_, changes, _ = TrustPlan(ctx, d, open(t, d))
-	if said := strings.Join(changes, "\n"); !strings.Contains(said, "shellcheck is no longer pinned") || !strings.Contains(said, "kit.yml's tools are gone") {
+	if said := strings.Join(changes, "\n"); !strings.Contains(said, "kit:shellcheck is no longer pinned") || !strings.Contains(said, "kit.yml's sources and pins are gone") {
 		t.Errorf("TrustPlan said %q", said)
 	}
 }
@@ -269,23 +269,23 @@ func TestNoNameOfAFilePassesForAnotherFilesLine(t *testing.T) {
 	}
 }
 
-func TestTrustCoversKitYmlsToolsAndNotTheRestOfIt(t *testing.T) {
+func TestTrustCoversKitYmlsSourcesAndPinsAndNotTheRestOfIt(t *testing.T) {
 	d := pinned(t)
 	d.Once = false
 	trust(t, d)
-	d.Files.Write("/r/kit.yml", []byte("# what the repository pins\ntools:\n  shellcheck: \"0.11.0\"\n"), 0o644)
+	d.Files.Write("/r/kit.yml", []byte("# what the repository pins\nsources: {kit: {kind: kit}}\ntools: [\"kit:shellcheck@0.11.0\"]\n"), 0o644)
 	if err := Allowed(ctx, d, open(t, d)); err != nil {
-		t.Errorf("with kit.yml's tools as they were, Allowed gave %v; want the trust to hold", err)
+		t.Errorf("with kit.yml's sources and pins as they were, Allowed gave %v; want the trust to hold", err)
 	}
-	d.Files.Write("/r/kit.yml", []byte("tools:\n  shellcheck:\n    version: \"0.11.0\"\n    github: someone/else\n"+
-		"    tag: v{version}\n    files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n"+
-		"    program: p\n"), 0o644)
+	d.Files.Write("/r/kit.yml", []byte("sources:\n  kit:\n    kind: github\n    entries:\n      someone/else:\n"+
+		"        tag: v{version}\n        files: {darwin/arm64: a.zip, darwin/amd64: a.zip, linux/arm64: a.zip, linux/amd64: a.zip}\n"+
+		"        program: p\ntools:\n  - kit:shellcheck@0.11.0\n"), 0o644)
 	if err := Allowed(ctx, d, open(t, d)); err == nil || !strings.Contains(err.Error(), "has changed since") {
-		t.Errorf("with kit.yml's entry of shellcheck changed, Allowed gave %v; want that it has changed", err)
+		t.Errorf("with kit.yml's source of shellcheck changed, Allowed gave %v; want that it has changed", err)
 	}
 	_, changes, _ := TrustPlan(ctx, d, open(t, d))
-	if !slices.Contains(changes, "kit.yml's tools changed") {
-		t.Errorf("TrustPlan said %q; want kit.yml's tools named as changed", changes)
+	if !slices.Contains(changes, "kit.yml's sources and pins changed") {
+		t.Errorf("TrustPlan said %q; want kit.yml's sources and pins named as changed", changes)
 	}
 	d.Files.(*fake.Files).Fail["list /r"] = errors.New("broken")
 	d.Files.(*fake.Files).Fail["stat /r"] = errors.New("broken")

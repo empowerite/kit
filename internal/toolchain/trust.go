@@ -14,10 +14,11 @@ import (
 
 	"github.com/empowerite/kit/internal/plan"
 	"github.com/empowerite/kit/internal/ports"
+	"github.com/empowerite/kit/internal/sources"
 )
 
-// kits are the files of kit's own a clone's trust covers, and the .envrc that direnv runs: of kit.yml, its tools:
-// alone, which name what kit fetches and runs.
+// kits are the files of kit's own a clone's trust covers, and the .envrc that direnv runs: of kit.yml, its sources:
+// and its tools: alone, which name what kit fetches and runs.
 var kits = []string{"kit.yml", "kit.lock", ".envrc"}
 
 // covers gives the files a clone's trust covers, by their paths from the root, those of them that exist: kit's, and
@@ -57,8 +58,8 @@ type Seen struct {
 	URLs    []string `json:"urls"`
 }
 
-// cover reads what a clone's trust covers, as the repository holds it now. Of kit.yml, it is the pins, as kit reads
-// them, so that a change to the rest of kit.yml asks for no new trust.
+// cover reads what a clone's trust covers, as the repository holds it now. Of kit.yml, it is the sources and the pins,
+// as kit reads them, so that a change to the rest of kit.yml asks for no new trust.
 func cover(d Desk, r Repo) (Covered, error) {
 	c := Covered{Files: map[string]string{}, Tools: map[string]Seen{}}
 	names, err := covers(d, r)
@@ -71,20 +72,23 @@ func cover(d Desk, r Repo) (Covered, error) {
 		case err != nil:
 			return c, err
 		case name == "kit.yml" && len(r.Pins) > 0:
-			pins, _ := json.Marshal(r.Pins)
-			c.Files[name] = digestOf(pins)
+			named, _ := json.Marshal(struct {
+				Sources []sources.Config
+				Pins    []sources.Pin
+			}{r.Configs, r.Pins})
+			c.Files[name] = digestOf(named)
 		case name != "kit.yml" && text != nil:
 			c.Files[name] = digestOf(text)
 		}
 	}
-	for name, l := range r.Lock.Tools {
+	for key, l := range r.Lock.Pins {
 		var urls []string
-		for _, p := range Platforms {
+		for _, p := range sources.Platforms {
 			if f, ok := l.Files[p]; ok {
 				urls = append(urls, f.URL)
 			}
 		}
-		c.Tools[name] = Seen{l.Version, urls}
+		c.Tools[key] = Seen{l.Version, urls}
 	}
 	return c, nil
 }
@@ -188,7 +192,7 @@ func Changes(before, after Covered) []string {
 		now, was := after.Files[name], before.Files[name]
 		is := " is"
 		if name == "kit.yml" {
-			name, is = "kit.yml's tools", " are"
+			name, is = "kit.yml's sources and pins", " are"
 		}
 		switch {
 		case now == was:

@@ -85,7 +85,7 @@ then
   echo 'gate: tools: kit cannot give the tools kit.lock pins: its lines are above' | tee "${made}/verdict.txt"
   exit 1
 fi
-if ! "${work}/judge" --program="${shellcheck}" --tool=shellcheck --lock=kit.lock >> "${made}/tools.txt"
+if ! "${work}/judge" --program="${shellcheck}" --pin=kit:shellcheck --lock=kit.lock >> "${made}/tools.txt"
 then
   tail -n 1 "${made}/tools.txt" | tee "${made}/verdict.txt"
   exit 1

@@ -21,24 +21,26 @@ commands:
   - words: [tools, add]
     summary: pin a tool, and lock it for every platform
     help: |
-      Pins a tool in kit.yml, at the version given, or at its newest release, and locks it in kit.lock for macOS and
-      Linux, each on arm64 and x86-64. For each platform kit downloads the tool's file, takes its sha256, and holds
-      it to the digest GitHub keeps and to the checksum the tool publishes; a digest nothing confirms is refused. It
-      shows its plan, and changes nothing until you approve it. Where mise is in use, it refuses: pin the tool in
-      mise's own file.
+      Pins a tool in kit.yml, as <source>:<id>@<version>, or at its newest version where the version is left out, and
+      locks it in kit.lock for macOS and Linux, each on arm64 and x86-64. The source is one that kit.yml's sources:
+      names, as kit: {kind: kit}, which is kit's own list of tools. For each platform kit downloads the tool's file,
+      takes its sha256, and holds it to the digest GitHub keeps and to the checksum the tool publishes; a digest
+      nothing confirms is refused. It shows its plan, and changes nothing until you approve it. Where mise is in use,
+      it refuses: pin the tool in mise's own file.
     options:
       - name: unconfirmed
         help: pin a file that neither GitHub nor the tool confirms, on kit's own download alone
       - name: plan
         help: print the plan, and change nothing
     args:
-      - name: tool[@version]
+      - name: source:id[@version]
 
   - words: [tools, lock]
     summary: lock every pinned tool again, for every platform
     help: |
-      Makes kit.lock again from the tools kit.yml pins: for each one and each platform, the file, its sha256, and the
-      program's own. It shows its plan, and changes nothing until you approve it.
+      Makes kit.lock again from the tools kit.yml pins: for each one and each platform, the file, its sha256, and
+      each program's own. Where kit.yml is of its first shape, whose tools: maps names to versions, it writes kit.yml
+      anew too, with each pin naming its source. It shows its plan, and changes nothing until you approve it.
     options:
       - name: unconfirmed
         help: pin a file that neither GitHub nor the tool confirms, on kit's own download alone
@@ -48,14 +50,14 @@ commands:
   - words: [tools]
     summary: list the tools this repository's work runs with
     help: |
-      Lists each tool kit.yml pins, and Go, which go.mod's toolchain line pins: its version, where it is pinned, and
-      whether it is fetched on this machine and holds to kit.lock.
+      Lists each tool kit.yml pins, by its source and id, and Go, which go.mod's toolchain line pins: its version,
+      where it is pinned, and whether it is fetched on this machine and holds to kit.lock.
 
   - words: [tools, fetch]
     summary: fetch the pinned tools into the cache, and link them in .kit/bin
     help: |
       Fetches each tool kit.lock holds, for this machine's platform, into kit's cache, holding each file and each
-      program to its digest in the lock. It places a link in .kit/bin for each tool, and .kit/env for direnv, each
+      program to its digest in the lock. It places a link in .kit/bin for each program, and .kit/env for direnv, each
       named in .kit/.gitignore. It changes nothing that git sees, so it asks no approval. Every command that runs a
       tool fetches first.
     options:
@@ -66,13 +68,14 @@ commands:
   - words: [tools, path]
     summary: print where a pinned tool's program is
     help: |
-      Prints the path of a tool's program in kit's cache, once it is fetched and its digest is the one kit.lock names.
+      Prints the path of a program in kit's cache, by its name, as .kit/bin links it, once it is fetched and its
+      digest is the one kit.lock names.
     options:
       - name: trust
         value: checkout
         help: trust this checkout for this run alone, and record nothing, as a script of the repository's does
     args:
-      - name: tool
+      - name: program
 
   - words: [exec]
     summary: run a command with the pinned tools first on the PATH
@@ -104,11 +107,11 @@ commands:
   - words: [trust]
     summary: trust what this clone asks kit to fetch and run
     help: |
-      kit fetches and runs nothing in a clone until you trust it. This shows what the trust covers (kit.yml's tools,
-      kit.lock, every file of mise's, and the .envrc), and what changed since you last trusted the clone: which
-      tool, which version, and which addresses. Once you approve, with proof that you are here, kit trusts the clone
-      and all of its worktrees while those files hold what they hold now, and asks again when they change. Where
-      there is an .envrc, the same act runs direnv allow, so you trust once.
+      kit fetches and runs nothing in a clone until you trust it. This shows what the trust covers (kit.yml's sources
+      and pins, kit.lock, every file of mise's, and the .envrc), and what changed since you last trusted the clone:
+      which tool, which version, and which addresses. Once you approve, with proof that you are here, kit trusts the
+      clone and all of its worktrees while those files hold what they hold now, and asks again when they change.
+      Where there is an .envrc, the same act runs direnv allow, so you trust once.
     options:
       - name: plan
         help: print the plan, and change nothing
