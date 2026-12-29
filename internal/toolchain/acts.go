@@ -173,9 +173,10 @@ func alone(d Desk, r Repo, what string) error {
 	return nil
 }
 
-// Add plans to pin a tool, given as a pin, and to lock it for every platform. With no version, it is the tool's
-// newest. The plan writes kit.yml and kit.lock, each only where it changes. The pin's source is one kit.yml names.
-// Where mise is in use, it refuses, and says to pin the tool in mise's file.
+// Add plans to pin a tool, given as a pin, and to lock it for every platform. With no version, it is pinned at the
+// tool's newest; with a loose one, it is locked at the version locked already, where the pin allows it, or else at the
+// newest the pin allows. The plan writes kit.yml and kit.lock, each only where it changes. The pin's source is one
+// kit.yml names. Where mise is in use, it refuses, and says to pin the tool in mise's file.
 func Add(ctx context.Context, d Desk, r Repo, text string, unconfirmed bool) (plan.Plan, Locked, error) {
 	pin, err := sources.ParsePin(text)
 	if err != nil {
@@ -189,14 +190,17 @@ func Add(ctx context.Context, d Desk, r Repo, text string, unconfirmed bool) (pl
 		return plan.Plan{}, Locked{}, fmt.Errorf("%s names the source %s, and kit.yml's sources: names no %s: name it "+
 			"there once, with its kind and its settings, as kit: {kind: kit}", text, pin.Source, pin.Source)
 	}
+	var version string
 	if pin.Version == "" {
-		versions, err := src.Versions(ctx, pin.ID)
-		if err != nil {
-			return plan.Plan{}, Locked{}, err
-		}
-		pin.Version = versions[0]
+		version, err = newest(ctx, src, pin, sources.Spec{Text: "latest"})
+		pin.Version = version
+	} else {
+		version, err = chosen(ctx, src, pin, r.Lock.Pins[pin.Key()].Version)
 	}
-	l, err := resolve(ctx, d, src, pin, unconfirmed)
+	if err != nil {
+		return plan.Plan{}, Locked{}, err
+	}
+	l, err := resolve(ctx, d, src, pin, version, unconfirmed)
 	if err != nil {
 		return plan.Plan{}, Locked{}, err
 	}
@@ -213,20 +217,69 @@ func Add(ctx context.Context, d Desk, r Repo, text string, unconfirmed bool) (pl
 	return plan.Plan{Act: "tools add " + pin.String(), Operations: ops}, l, err
 }
 
-// resolve locks a pin from what its source holds of it now.
-func resolve(ctx context.Context, d Desk, src sources.Source, pin sources.Pin, unconfirmed bool) (Locked, error) {
+// resolve locks a pin at a version it allows, from what its source holds of it now.
+func resolve(ctx context.Context, d Desk, src sources.Source, pin sources.Pin, version string, unconfirmed bool) (Locked, error) {
 	read, err := src.Read(ctx, pin.ID)
 	if err != nil {
 		return Locked{}, err
 	}
-	e, err := src.Entry(ctx, pin.ID, pin.Version)
+	e, err := src.Entry(ctx, pin.ID, version)
 	if err != nil {
 		return Locked{}, err
 	}
-	return Resolve(ctx, d.Releases, d.Downloads, pin, read, e, unconfirmed)
+	at := pin
+	at.Version = version
+	l, err := Resolve(ctx, d.Releases, d.Downloads, at, read, e, unconfirmed)
+	l.Pin = pin.String()
+	return l, err
 }
 
-// Relock plans to lock every pin again, for every platform, and to keep nothing else in kit.lock. Where kit.yml is of
+// chosen gives the version a pin locks at: an exact pin's own; else the version locked already, where the pin still
+// allows it; else the newest the pin allows of what its source lists. So a new release changes nothing until kit
+// tools upgrade.
+func chosen(ctx context.Context, src sources.Source, pin sources.Pin, locked string) (string, error) {
+	spec, err := sources.ParseSpec(pin.Version)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", pin, err)
+	case spec.Exact():
+		return pin.Version, nil
+	case locked != "" && spec.Allows(locked):
+		return locked, nil
+	}
+	return newest(ctx, src, pin, spec)
+}
+
+// newest gives the newest version a spec allows of what a pin's source lists.
+func newest(ctx context.Context, src sources.Source, pin sources.Pin, spec sources.Spec) (string, error) {
+	versions, err := versionsOf(ctx, src, pin)
+	if err != nil {
+		return "", err
+	}
+	return newestOf(pin, spec, versions)
+}
+
+// newestOf gives the newest of a pin's versions that a spec allows.
+func newestOf(pin sources.Pin, spec sources.Spec, versions []string) (string, error) {
+	version, ok := sources.Newest(spec, versions)
+	if !ok {
+		return "", fmt.Errorf("%s:%s@%s allows no release of %s: its newest is %s", pin.Source, pin.ID, spec.Text, pin.ID, versions[0])
+	}
+	return version, nil
+}
+
+// versionsOf gives the versions a pin's source lists of it, newest first. A source that cannot list them takes an exact
+// version alone, and says so.
+func versionsOf(ctx context.Context, src sources.Source, pin sources.Pin) ([]string, error) {
+	versions, err := src.Versions(ctx, pin.ID)
+	if errors.Is(err, sources.ErrCannotList) {
+		return nil, fmt.Errorf("%s:%s takes an exact version alone, as %s:%s@1.2.3: %w", pin.Source, pin.ID, pin.Source, pin.ID, err)
+	}
+	return versions, err
+}
+
+// Relock plans to lock every pin again, for every platform, and to keep nothing else in kit.lock. Each pin keeps the
+// version locked already, where it still allows it. Where kit.yml is of
 // its first shape, the plan writes it anew too. Where mise is in use, it refuses, as Add does.
 func Relock(ctx context.Context, d Desk, r Repo, unconfirmed bool) (plan.Plan, error) {
 	if err := alone(d, r, "mise locks them, and kit.lock is not kept beside it"); err != nil {
@@ -234,7 +287,12 @@ func Relock(ctx context.Context, d Desk, r Repo, unconfirmed bool) (plan.Plan, e
 	}
 	lock := Lock{Version: lockVersion, Pins: map[string]Locked{}}
 	for _, pin := range r.Pins {
-		l, err := resolve(ctx, d, r.Sources[pin.Source], pin, unconfirmed)
+		src := r.Sources[pin.Source]
+		version, err := chosen(ctx, src, pin, r.Lock.Pins[pin.Key()].Version)
+		if err != nil {
+			return plan.Plan{}, err
+		}
+		l, err := resolve(ctx, d, src, pin, version, unconfirmed)
 		if err != nil {
 			return plan.Plan{}, err
 		}

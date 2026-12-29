@@ -99,6 +99,7 @@ func TestReadConfigsRefusesWhatIsNoPin(t *testing.T) {
 	for text, want := range map[string]string{
 		"sources:\n  kit:\n    kind: kit\ntools:\n  - shellcheck@0.11.0\n":                    "kit.yml:5: tools[0]: shellcheck@0.11.0: a pin names its source",
 		"sources:\n  kit:\n    kind: kit\ntools:\n  - kit:shellcheck\n":                       "kit.yml:5: tools[0]: kit:shellcheck names no version",
+		"sources:\n  kit:\n    kind: kit\ntools:\n  - kit:shellcheck@1.x\n":                   `kit.yml:5: tools[0]: "1.x" is no version kit takes`,
 		"sources:\n  kit:\n    kind: kit\ntools:\n  - {pin: kit:shellcheck@1, install: uv}\n": "kit.yml:5: tools[0]: kit:shellcheck@1 takes install: uv, and a source of kind kit installs nothing itself",
 		"sources:\n  kit:\n    kind: kit\ntools:\n  - 1.10\n":                                 "kit.yml:5: tools.0: ",
 		"sources:\n  kit:\n    kind: rpm\n":                                                   "kit.yml:3: sources.kit.kind: ",
@@ -145,7 +146,8 @@ func TestReadConfigsGivesTheFirstShapesNewLines(t *testing.T) {
 }
 
 func TestKitKindGivesTheEntryOfKitsList(t *testing.T) {
-	releases := &fake.Releases{Tags: map[string]string{"koalaman/shellcheck": "v0.11.0"}}
+	releases := &fake.Releases{}
+	releases.Put("koalaman/shellcheck", "v0.11.0", "a", "https://x/a", "")
 	open, err := Open([]Config{{Name: "kit", Kind: "kit"}}, Desk{Releases: releases})
 	if err != nil {
 		t.Fatal(err)
@@ -191,9 +193,24 @@ func TestKitKindGivesTheEntryOfKitsList(t *testing.T) {
 	if _, err := s.Versions(ctx, "lychee"); err == nil || !strings.Contains(err.Error(), "has no release") {
 		t.Errorf("Versions of a tool with no release gave %v", err)
 	}
-	releases.Tags["lycheeverse/lychee"] = "v1"
-	if _, err := s.Versions(ctx, "lychee"); err == nil || !strings.Contains(err.Error(), "is tagged v1, which lychee-v{version} does not name") {
-		t.Errorf("Versions of a tag its entry does not name gave %v", err)
+	releases.Put("lycheeverse/lychee", "v1", "a", "https://x/a", "")
+	if _, err := s.Versions(ctx, "lychee"); err == nil || err.Error() != "no release of lycheeverse/lychee has a tag that lychee-v{version} names" {
+		t.Errorf("Versions of tags its entry does not name gave %v", err)
+	}
+}
+
+func TestVersionsReadsTagsByThePrefixAndSkipsTheRest(t *testing.T) {
+	releases := &fake.Releases{Pre: map[string]bool{"lycheeverse/lychee lychee-v0.25.0": true}}
+	for _, tag := range []string{"lychee-v0.24.0", "lychee-v0.9.1", "lychee-lib-v0.20.0", "latest", "nightly", "lychee-v0.25.0", "lychee-vnext"} {
+		releases.Put("lycheeverse/lychee", tag, "a", "https://x/a", "")
+	}
+	open, err := Open([]Config{{Name: "kit", Kind: "kit"}}, Desk{Releases: releases})
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := open["kit"].Versions(ctx, "lychee")
+	if want := []string{"0.24.0", "0.9.1"}; err != nil || !reflect.DeepEqual(versions, want) {
+		t.Errorf("Versions = %v, %v; want %v: the tags the entry names, newest first, and no pre-release", versions, err, want)
 	}
 }
 
@@ -218,7 +235,9 @@ func TestGithubKindGivesTheEntryItsSettingsHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	open, err := Open(configs, Desk{Releases: &fake.Releases{Tags: map[string]string{"me/mine": "mine-2.0"}}})
+	mine := &fake.Releases{}
+	mine.Put("me/mine", "mine-2.0", "a", "https://x/a", "")
+	open, err := Open(configs, Desk{Releases: mine})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/empowerite/kit/internal/ports"
 )
 
 func TestShellchecksReleaseForReal(t *testing.T) {
@@ -21,6 +24,14 @@ func TestShellchecksReleaseForReal(t *testing.T) {
 	sum := sha256.Sum256(body)
 	if err != nil || "sha256:"+hex.EncodeToString(sum[:]) != a.Digest {
 		t.Errorf("Get gave %d bytes, %v; want the file GitHub keeps the digest of", len(body), err)
+	}
+}
+
+func TestListPagesPastAHundredReleasesForReal(t *testing.T) {
+	// cli/cli has had more than a hundred releases since 2020, v1.0.0 among its first.
+	list, err := NewReleases(os.Getenv("GH_TOKEN"), nil).List(ctx, "cli/cli")
+	if err != nil || len(list) <= 100 || !slices.ContainsFunc(list, func(r ports.Release) bool { return r.Tag == "v1.0.0" }) {
+		t.Errorf("List gave %d releases, %v; want more than a hundred, v1.0.0 among them", len(list), err)
 	}
 }
 

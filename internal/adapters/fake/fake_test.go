@@ -230,20 +230,21 @@ func TestTheOthersSayWhatTheyAreSetTo(t *testing.T) {
 
 func TestReleasesAndDownloadsGiveWhatTheyHold(t *testing.T) {
 	ctx := context.Background()
-	r := &Releases{Tags: map[string]string{"o/r": "v1"}}
+	r := &Releases{Pre: map[string]bool{"o/r v2": true}}
 	r.Put("o/r", "v1", "a", "https://x/a", "")
 	r.Put("o/r", "v2", "b", "https://x/b", "")
+	r.Put("o/r", "v2", "c", "https://x/c", "")
 	if a, err := r.Assets(ctx, "o/r", "v1"); len(a) != 1 || a["a"].URL != "https://x/a" || err != nil {
 		t.Errorf("Assets = %+v, %v; want v1's one file", a, err)
 	}
 	if _, err := r.Assets(ctx, "o/r", "v9"); err == nil {
 		t.Error("Assets of a release that is not there gave no error")
 	}
-	if tag, err := r.Newest(ctx, "o/r"); tag != "v1" || err != nil {
-		t.Errorf("Newest = %q, %v", tag, err)
+	if list, err := r.List(ctx, "o/r"); !reflect.DeepEqual(list, []ports.Release{{Tag: "v2", Prerelease: true}, {Tag: "v1"}}) || err != nil {
+		t.Errorf("List = %+v, %v", list, err)
 	}
-	if _, err := r.Newest(ctx, "o/none"); err == nil {
-		t.Error("Newest of a repository with no release gave no error")
+	if _, err := r.List(ctx, "o/none"); err == nil {
+		t.Error("List of a repository with no release gave no error")
 	}
 	d := Downloads{"https://x/a": []byte("a")}
 	if got, err := d.Get(ctx, "https://x/a", 1); string(got) != "a" || err != nil {

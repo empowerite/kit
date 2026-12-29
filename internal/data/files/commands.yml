@@ -22,8 +22,10 @@ commands:
     summary: pin a tool, and lock it for every platform
     help: |
       Pins a tool in kit.yml, as <source>:<id>@<version>, or at its newest version where the version is left out, and
-      locks it in kit.lock for macOS and Linux, each on arm64 and x86-64. The source is one that kit.yml's sources:
-      names, as kit: {kind: kit}, which is kit's own list of tools. For each platform kit downloads the tool's file,
+      locks it in kit.lock for macOS and Linux, each on arm64 and x86-64. The version is exact, as 1.7.12, a prefix,
+      as 1.7, which allows 1.7.12 and never 1.70.0, or latest; a loose one is locked at the newest release it allows,
+      and moves only with kit tools upgrade. The source is one that kit.yml's sources: names, as kit: {kind: kit},
+      which is kit's own list of tools. For each platform kit downloads the tool's file,
       takes its sha256, and holds it to the digest GitHub keeps and to the checksum the tool publishes; a digest
       nothing confirms is refused. It shows its plan, and changes nothing until you approve it. Where mise is in use,
       it refuses: pin the tool in mise's own file.
@@ -39,13 +41,61 @@ commands:
     summary: lock every pinned tool again, for every platform
     help: |
       Makes kit.lock again from the tools kit.yml pins: for each one and each platform, the file, its sha256, and
-      each program's own. Where kit.yml is of its first shape, whose tools: maps names to versions, it writes kit.yml
-      anew too, with each pin naming its source. It shows its plan, and changes nothing until you approve it.
+      each program's own. Each pin keeps the version locked already, where it still allows it. Where kit.yml is of
+      its first shape, whose tools: maps names to versions, it writes kit.yml anew too, with each pin naming its
+      source. It shows its plan, and changes nothing until you approve it.
     options:
       - name: unconfirmed
         help: pin a file that neither GitHub nor the tool confirms, on kit's own download alone
       - name: plan
         help: print the plan, and change nothing
+
+  - words: [tools, remove]
+    summary: take a pin out, and its entry of the lock
+    help: |
+      Takes a pin out of kit.yml, and its entry out of kit.lock. The tool is named by its pin, without the version, as
+      kit:shellcheck, or by a program it puts on the PATH, as shellcheck. It shows its plan, and changes nothing until
+      you approve it. Where mise is in use, it refuses: take the tool out of mise's own file.
+    options:
+      - name: plan
+        help: print the plan, and change nothing
+    args:
+      - name: tool
+
+  - words: [tools, upgrade]
+    summary: move each pin, or the one named, to the newest version it allows
+    help: |
+      Locks each pin, or the one named, at the newest release its version allows: kit:shellcheck@0.11 moves from
+      0.11.0 to 0.11.1, and never to 0.12.0. With --bump, it moves the pin itself to the newest release, as precise
+      as it was: 0.11 becomes 0.12, and 0.11.0 becomes 0.12.0. It shows its plan, and changes nothing until you
+      approve it.
+    options:
+      - name: bump
+        help: move the pin itself to the newest release, keeping its precision
+      - name: unconfirmed
+        help: pin a file that neither GitHub nor the tool confirms, on kit's own download alone
+      - name: plan
+        help: print the plan, and change nothing
+    args:
+      - name: tool
+        optional: true
+
+  - words: [tools, outdated]
+    summary: say each pin that is behind the newest release
+    help: |
+      Says each pin, or the one named, that is behind: the version kit.lock holds, the newest the pin allows, which
+      kit tools upgrade moves to, and the newest release, which kit tools upgrade --bump moves to. A source that cannot
+      list its versions says none. It changes nothing.
+    args:
+      - name: tool
+        optional: true
+
+  - words: [tools, why]
+    summary: say which pin puts a program on the PATH
+    help: |
+      Says the pin whose file holds a program, as .kit/bin links it. It changes nothing.
+    args:
+      - name: program
 
   - words: [tools]
     summary: list the tools this repository's work runs with

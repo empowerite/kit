@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -50,33 +51,58 @@ func TestTheClientsWaitAWhileAndNoLonger(t *testing.T) {
 }
 
 func TestReleasesSendNoTokenWhereThereIsNone(t *testing.T) {
-	m := memory(map[string]Answer{"https://api.github.com/repos/o/r/releases/latest": {200, aRelease}})
-	if tag, err := NewReleases("", m).Newest(ctx, "o/r"); tag != "v0.11.0" || err != nil {
-		t.Errorf("Newest = %q, %v; want v0.11.0", tag, err)
+	m := memory(map[string]Answer{"https://api.github.com/repos/o/r/releases?page=1&per_page=100": {200, "[" + aRelease + "]"}})
+	if list, err := NewReleases("", m).List(ctx, "o/r"); !reflect.DeepEqual(list, []ports.Release{{Tag: "v0.11.0"}}) || err != nil {
+		t.Errorf("List = %+v, %v; want v0.11.0", list, err)
 	}
 	if _, sent := m.Headers()["Authorization"]; sent {
-		t.Error("Newest sent an Authorization header with no token")
+		t.Error("List sent an Authorization header with no token")
+	}
+}
+
+func TestListPagesPastAHundredReleases(t *testing.T) {
+	// cli/cli has more than a hundred releases: the newest a prefix allows may be on any page, so every page is read.
+	page := func(from, n int) string {
+		var each []string
+		for i := from; i < from+n; i++ {
+			each = append(each, fmt.Sprintf(`{"tag_name": "v1.%d.0", "prerelease": %v, "draft": %v}`, i, i == 3, i == 4))
+		}
+		return "[" + strings.Join(each, ",") + "]"
+	}
+	m := memory(map[string]Answer{
+		"https://api.github.com/repos/cli/cli/releases?page=1&per_page=100": {200, page(0, 100)},
+		"https://api.github.com/repos/cli/cli/releases?page=2&per_page=100": {200, page(100, 100)},
+		"https://api.github.com/repos/cli/cli/releases?page=3&per_page=100": {200, page(200, 7)},
+	})
+	list, err := NewReleases("", m).List(ctx, "cli/cli")
+	if err != nil || len(list) != 206 || list[205].Tag != "v1.206.0" || list[3] != (ports.Release{Tag: "v1.3.0", Prerelease: true}) ||
+		list[4].Tag != "v1.5.0" {
+		t.Errorf("List gave %d releases, %v; want every page's, and no draft", len(list), err)
+	}
+	m = memory(map[string]Answer{"https://api.github.com/repos/o/r/releases?page=1&per_page=100": {200, "[]"}})
+	if _, err := NewReleases("", m).List(ctx, "o/r"); err == nil || err.Error() != "github: o/r has no release" {
+		t.Errorf("List of a repository with no release gave %v", err)
 	}
 }
 
 func TestReleasesSayWhatGitHubSays(t *testing.T) {
 	m := memory(map[string]Answer{
-		"https://api.github.com/repos/o/r/releases/tags/v9": {404, `{"message": "Not Found"}`},
-		"https://api.github.com/repos/o/r/releases/latest":  {403, `{"message": "API rate limit exceeded"}`},
-		"https://api.github.com/repos/o/r/releases/tags/v1": {200, `not json`},
+		"https://api.github.com/repos/o/r/releases/tags/v9":             {404, `{"message": "Not Found"}`},
+		"https://api.github.com/repos/o/r/releases?page=1&per_page=100": {403, `{"message": "API rate limit exceeded"}`},
+		"https://api.github.com/repos/o/r/releases/tags/v1":             {200, `not json`},
 	})
 	r := NewReleases("", m)
 	if _, err := r.Assets(ctx, "o/r", "v9"); err == nil || err.Error() != "github: o/r has no release v9" {
 		t.Errorf("Assets of a release that is not there gave %v", err)
 	}
-	if _, err := r.Newest(ctx, "o/r"); err == nil || !strings.Contains(err.Error(), "403: API rate limit exceeded") {
-		t.Errorf("Newest gave %v; want what GitHub said", err)
+	if _, err := r.List(ctx, "o/r"); err == nil || !strings.Contains(err.Error(), "403: API rate limit exceeded") {
+		t.Errorf("List gave %v; want what GitHub said", err)
 	}
 	if _, err := r.Assets(ctx, "o/r", "v1"); err == nil || !strings.HasPrefix(err.Error(), "github: ") {
 		t.Errorf("Assets of what is not JSON gave %v", err)
 	}
-	if _, err := r.Newest(ctx, "o/none"); err == nil || !strings.Contains(err.Error(), "nothing at") {
-		t.Errorf("Newest of what memory does not hold gave %v", err)
+	if _, err := r.List(ctx, "o/none"); err == nil || !strings.Contains(err.Error(), "nothing at") {
+		t.Errorf("List of what memory does not hold gave %v", err)
 	}
 	if _, err := r.Assets(ctx, "o/none", "v1"); err == nil {
 		t.Error("Assets of what memory does not hold gave no error")

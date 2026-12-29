@@ -218,7 +218,7 @@ func TestCheckLockHoldsTheLockedVersionToThePin(t *testing.T) {
 		"kit.lock holds kit:shellcheck@0.11.0 at 0.10.0, and kit.yml pins kit:shellcheck@0.11.0")
 }
 
-func TestCheckLockFindsTwoPinsOfOneProgram(t *testing.T) {
+func TestCheckLockRefusesTwoPinsWithOneProgram(t *testing.T) {
 	// kit links each program in .kit/bin by its name, so two pins whose programs share a name would run whichever
 	// one kit took first.
 	lock, open := locked(t)

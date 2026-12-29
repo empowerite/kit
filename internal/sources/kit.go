@@ -95,23 +95,31 @@ func (s releases) Read(_ context.Context, id string) (Read, error) {
 	return Read{Kind: s.kind, Digest: digestOf(text)}, err
 }
 
-// Versions gives the version of the tool's newest release, from its tag.
+// Versions gives the versions of the tool's releases, newest first: each tag the template names, less what the
+// template puts around {version}. A tag it does not name, as another package's of the same repository, is skipped, and
+// so is what is no version, as latest, and a pre-release, which an exact pin names without the list.
 func (s releases) Versions(ctx context.Context, id string) ([]string, error) {
 	t, err := s.template(id)
 	if err != nil {
 		return nil, err
 	}
-	tag, err := s.forge.Newest(ctx, t.GitHub)
+	list, err := s.forge.List(ctx, t.GitHub)
 	if err != nil {
 		return nil, err
 	}
 	before, after, _ := strings.Cut(t.Tag, "{version}")
-	version, ok := strings.CutPrefix(tag, before)
-	version, okAfter := strings.CutSuffix(version, after)
-	if !ok || !okAfter || version == "" {
-		return nil, fmt.Errorf("the newest release of %s is tagged %s, which %s does not name", t.GitHub, tag, t.Tag)
+	var versions []string
+	for _, release := range list {
+		version, ok := strings.CutPrefix(release.Tag, before)
+		version, okAfter := strings.CutSuffix(version, after)
+		if _, err := ParseSpec(version); ok && okAfter && err == nil && version != "latest" && !release.Prerelease {
+			versions = append(versions, version)
+		}
 	}
-	return []string{version}, nil
+	if len(versions) == 0 {
+		return nil, fmt.Errorf("no release of %s has a tag that %s names", t.GitHub, t.Tag)
+	}
+	return sortedVersions(versions), nil
 }
 
 func (s releases) Entry(_ context.Context, id, version string) (Entry, error) {

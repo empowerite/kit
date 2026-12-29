@@ -68,13 +68,13 @@ func zipped(t *testing.T, files map[string]string) []byte {
 type forge struct {
 	files   map[string][]byte // by address
 	digests map[string]string // what GitHub keeps, by address; "" for none
-	newest  map[string]string // a repository's newest tag
+	pre     map[string]bool   // a pre-release, by "repo tag"
 	fail    error
 	asked   int // how many times a release was read
 }
 
 func newForge() *forge {
-	return &forge{files: map[string][]byte{}, digests: map[string]string{}, newest: map[string]string{}}
+	return &forge{files: map[string][]byte{}, digests: map[string]string{}, pre: map[string]bool{}}
 }
 
 func address(repo, tag, name string) string {
@@ -104,11 +104,23 @@ func (f *forge) Assets(_ context.Context, repo, tag string) (map[string]ports.As
 	return assets, nil
 }
 
-func (f *forge) Newest(_ context.Context, repo string) (string, error) {
-	if tag, ok := f.newest[repo]; ok {
-		return tag, nil
+// List gives each release of a repository the forge holds a file of, by its tag, in no order: kit sorts them.
+func (f *forge) List(_ context.Context, repo string) ([]ports.Release, error) {
+	tags := map[string]bool{}
+	for url := range f.files {
+		if rest, ok := strings.CutPrefix(url, "https://github.com/"+repo+"/releases/download/"); ok {
+			tag, _, _ := strings.Cut(rest, "/")
+			tags[tag] = true
+		}
 	}
-	return "", fmt.Errorf("github: %s has no release", repo)
+	var list []ports.Release
+	for _, tag := range slices.Sorted(maps.Keys(tags)) {
+		list = append(list, ports.Release{Tag: tag, Prerelease: f.pre[repo+" "+tag]})
+	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("github: %s has no release", repo)
+	}
+	return list, nil
 }
 
 func (f *forge) Get(_ context.Context, url string, limit int64) ([]byte, error) {

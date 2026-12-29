@@ -215,9 +215,33 @@ func (r Releases) Assets(ctx context.Context, repo, tag string) (map[string]port
 	return assets, nil
 }
 
-func (r Releases) Newest(ctx context.Context, repo string) (string, error) {
-	got, err := r.release(ctx, repo, "latest", "no release")
-	return got.Tag, err
+// List reads every page of a repository's releases, a hundred to a page, until a page holds fewer: a prefix may
+// allow a release on any of them. GitHub lists them newest first. A draft is no release yet, and is left out.
+func (r Releases) List(ctx context.Context, repo string) ([]ports.Release, error) {
+	var list []ports.Release
+	for page := 1; ; page++ {
+		var got []struct {
+			Tag        string `json:"tag_name"`
+			Prerelease bool   `json:"prerelease"`
+			Draft      bool   `json:"draft"`
+		}
+		query := url.Values{"per_page": {"100"}, "page": {fmt.Sprint(page)}}
+		if err := api(ctx, r.client, r.token, repo, "/releases?"+query.Encode(), "no releases", &got); err != nil {
+			return nil, err
+		}
+		for _, release := range got {
+			if !release.Draft {
+				list = append(list, ports.Release{Tag: release.Tag, Prerelease: release.Prerelease})
+			}
+		}
+		if len(got) < 100 {
+			break
+		}
+	}
+	if len(list) == 0 {
+		return nil, absent{repo, "no release"}
+	}
+	return list, nil
 }
 
 // Downloads fetches what an address holds, following GitHub's redirects to where its files are kept.

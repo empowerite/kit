@@ -27,6 +27,61 @@ func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 				return toolchain.Relock(ctx, d, r, call.Options["unconfirmed"] != nil)
 			})
 		},
+		"tools remove": func(ctx context.Context, call Call, out Out) int {
+			return act(ctx, call, out, desk, false, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
+				return toolchain.Remove(ctx, d, r, call.Args[0])
+			})
+		},
+		"tools upgrade": func(ctx context.Context, call Call, out Out) int {
+			return act(ctx, call, out, desk, false, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
+				return toolchain.Upgrade(ctx, d, r, strings.Join(call.Args, ""), call.Options["bump"] != nil,
+					call.Options["unconfirmed"] != nil)
+			})
+		},
+		"tools outdated": func(ctx context.Context, call Call, out Out) int {
+			d, r, err := opened(ctx, call, desk)
+			var behind []toolchain.Behind
+			if err == nil {
+				behind, err = toolchain.Outdated(ctx, d, r, strings.Join(call.Args, ""))
+			}
+			if err != nil {
+				return fail(out, err)
+			}
+			if out.JSON {
+				return Print(out, "outdated", map[string]any{"outdated": append([]toolchain.Behind{}, behind...)})
+			}
+			if len(behind) == 0 {
+				fmt.Fprintln(out.Stdout, "kit tools outdated: each pin is locked at the newest release")
+				return 0
+			}
+			rows := [][4]string{{"pin", "locked", "allowed", "newest"}}
+			for _, b := range behind {
+				rows = append(rows, [4]string{b.Pin, b.Locked, b.Allowed, b.Newest})
+			}
+			widths := [3]int{}
+			for _, row := range rows {
+				widths = [3]int{max(widths[0], len(row[0])), max(widths[1], len(row[1])), max(widths[2], len(row[2]))}
+			}
+			for _, row := range rows {
+				fmt.Fprintf(out.Stdout, "  %-*s  %-*s  %-*s  %s\n", widths[0], row[0], widths[1], row[1], widths[2], row[2], row[3])
+			}
+			return 0
+		},
+		"tools why": func(ctx context.Context, call Call, out Out) int {
+			_, r, err := opened(ctx, call, desk)
+			var pin sources.Pin
+			if err == nil {
+				pin, err = toolchain.Why(r, call.Args[0])
+			}
+			if err != nil {
+				return fail(out, err)
+			}
+			if out.JSON {
+				return Print(out, "why", map[string]string{"program": call.Args[0], "pin": pin.String()})
+			}
+			fmt.Fprintf(out.Stdout, "%s puts %s on the PATH\n", pin, call.Args[0])
+			return 0
+		},
 		"trust": func(ctx context.Context, call Call, out Out) int {
 			d, r, err := opened(ctx, call, desk)
 			var p plan.Plan
