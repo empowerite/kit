@@ -1,2 +1,5 @@
+sources:
+  kit:
+    kind: kit
 tools:
-  shellcheck: 0.11.0
+  - kit:shellcheck@0.11.0
