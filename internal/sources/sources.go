@@ -122,6 +122,8 @@ func ReadConfigs(src data.Source) ([]Config, []Pin, error) {
 			return nil, nil, at("%v", err)
 		case pin.Version == "":
 			return nil, nil, at("%s names no version: kit.yml pins <source>:<id>@<version>", text)
+		case specErr(pin.Version) != nil:
+			return nil, nil, at("%v", specErr(pin.Version))
 		case !named:
 			return nil, nil, at("%s names the source %s, and sources: names no %s", text, pin.Source, pin.Source)
 		case twice:
@@ -135,6 +137,12 @@ func ReadConfigs(src data.Source) ([]Config, []Pin, error) {
 	}
 	slices.SortFunc(pins, func(a, b Pin) int { return strings.Compare(a.Key(), b.Key()) })
 	return configs, pins, nil
+}
+
+// specErr says what is wrong with a pin's version, where it is no version kit takes.
+func specErr(version string) error {
+	_, err := ParseSpec(version)
+	return err
 }
 
 // FirstShape is a kit.yml of the shape it had before each pin named its source: tools: maps each tool's name to its

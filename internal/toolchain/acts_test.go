@@ -22,7 +22,6 @@ func desk(t *testing.T) Desk {
 	t.Helper()
 	f := newForge()
 	shellcheck(t, f, "0.11.0", true)
-	f.newest["koalaman/shellcheck"] = "v0.11.0"
 	files := fake.NewFiles()
 	files.Write("/r/kit.yml", []byte(kitSource), 0o644)
 	return Desk{Dir: "/r/sub", Files: files, Git: &fake.Git{RootDir: "/r", CommonDir: "/r/.git", Tracks: map[string]bool{}},
@@ -116,7 +115,10 @@ func TestAddRefusesWhatItCannotPin(t *testing.T) {
 	for _, c := range []struct{ tool, want string }{
 		{"kit:mystery", "kit's list holds no mystery"},
 		{"kit:mystery@1", "kit's list holds no mystery"},
+		{"kit:mystery@1.0.0", "kit's list holds no mystery"},
 		{"kit:shellcheck@9.9.9", "has no release v9.9.9"},
+		{"kit:shellcheck@9", "kit:shellcheck@9 allows no release of shellcheck: its newest is 0.11.0"},
+		{"kit:shellcheck@1.x", `kit:shellcheck@1.x: "1.x" is no version kit takes`},
 		{"shellcheck", "shellcheck: a pin names its source"},
 		{"aqua:koalaman/shellcheck@0.11.0", "aqua:koalaman/shellcheck@0.11.0 names the source aqua, and kit.yml's sources: names no aqua: " +
 			"name it there once, with its kind and its settings"},
@@ -125,14 +127,18 @@ func TestAddRefusesWhatItCannotPin(t *testing.T) {
 			t.Errorf("Add(%s) gave %v; want %q", c.tool, err, c.want)
 		}
 	}
-	d.Releases.(*forge).newest["koalaman/shellcheck"] = "release-0.11.0"
-	if _, _, err := Add(ctx, d, r, "kit:shellcheck", false); err == nil || !strings.Contains(err.Error(), "which v{version} does not name") {
-		t.Errorf("Add of a newest tag the entry does not name gave %v", err)
+	other := newForge()
+	other.release("koalaman/shellcheck", "release-0.11.0", "x", nil, false)
+	d.Releases = other
+	if _, _, err := Add(ctx, d, open(t, d), "kit:shellcheck", false); err == nil || !strings.Contains(err.Error(), "has a tag that v{version} names") {
+		t.Errorf("Add of tags the entry does not name gave %v", err)
 	}
-	delete(d.Releases.(*forge).newest, "koalaman/shellcheck")
-	if _, _, err := Add(ctx, d, r, "kit:shellcheck", false); err == nil || !strings.Contains(err.Error(), "has no release") {
+	d.Releases = newForge()
+	if _, _, err := Add(ctx, d, open(t, d), "kit:shellcheck", false); err == nil || !strings.Contains(err.Error(), "has no release") {
 		t.Errorf("Add with no newest release gave %v", err)
 	}
+	d = desk(t)
+	r = open(t, d)
 	r.KitYML = "[a, b]\n"
 	if _, _, err := Add(ctx, d, r, "kit:shellcheck@0.11.0", false); err == nil {
 		t.Error("Add into a kit.yml that is not a mapping gave no error")
@@ -236,6 +242,12 @@ func TestAddAndLockRefuseWhereMiseIsInUse(t *testing.T) {
 	}
 	if _, err := Relock(ctx, d, r, false); err == nil || !strings.Contains(err.Error(), "mise is in use here") {
 		t.Errorf("Relock where mise is in use gave %v; want it refused", err)
+	}
+	if _, err := Remove(ctx, d, r, "shellcheck"); err == nil || !strings.HasSuffix(err.Error(), "take it out of mise's own file") {
+		t.Errorf("Remove where mise is in use gave %v; want it refused", err)
+	}
+	if _, err := Upgrade(ctx, d, r, "", false, false); err == nil || !strings.HasSuffix(err.Error(), "mise upgrades them") {
+		t.Errorf("Upgrade where mise is in use gave %v; want it refused", err)
 	}
 	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource || slices.Contains(d.Files.(*fake.Files).Paths(), "/r/kit.lock") {
 		t.Errorf("a refused Add left kit.yml %q, and %q", yml, d.Files.(*fake.Files).Paths())

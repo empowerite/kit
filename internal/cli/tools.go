@@ -19,13 +19,75 @@ func Tools(desk func() (toolchain.Desk, error)) map[string]Handler {
 			return act(ctx, call, out, desk, false, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
 				p, _, err := toolchain.Add(ctx, d, r, call.Args[0], call.Options["unconfirmed"] != nil)
 				return p, err
-			})
+			}, nil)
 		},
 		"tools lock": func(ctx context.Context, call Call, out Out) int {
 			// The lock writes a kit.yml of the first shape anew, so it alone opens one.
 			return act(ctx, call, out, desk, true, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
 				return toolchain.Relock(ctx, d, r, call.Options["unconfirmed"] != nil)
+			}, nil)
+		},
+		"tools remove": func(ctx context.Context, call Call, out Out) int {
+			return act(ctx, call, out, desk, false, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
+				return toolchain.Remove(ctx, d, r, call.Args[0])
+			}, nil)
+		},
+		"tools upgrade": func(ctx context.Context, call Call, out Out) int {
+			return act(ctx, call, out, desk, false, func(d toolchain.Desk, r toolchain.Repo) (plan.Plan, error) {
+				return toolchain.Upgrade(ctx, d, r, strings.Join(call.Args, ""), call.Options["bump"] != nil,
+					call.Options["unconfirmed"] != nil)
+			}, func(d toolchain.Desk, r toolchain.Repo) ([]string, error) {
+				behind, err := toolchain.Outdated(ctx, d, r, strings.Join(call.Args, ""))
+				lines := []string{"kit: nothing to change: each pin is locked at the newest version it allows"}
+				for _, b := range behind {
+					lines = append(lines, "  "+b.Said())
+				}
+				return lines, err
 			})
+		},
+		"tools outdated": func(ctx context.Context, call Call, out Out) int {
+			d, r, err := opened(ctx, call, desk)
+			var behind []toolchain.Behind
+			if err == nil {
+				behind, err = toolchain.Outdated(ctx, d, r, strings.Join(call.Args, ""))
+			}
+			if err != nil {
+				return fail(out, err)
+			}
+			if out.JSON {
+				return Print(out, "outdated", map[string]any{"outdated": append([]toolchain.Behind{}, behind...)})
+			}
+			if len(behind) == 0 {
+				fmt.Fprintln(out.Stdout, "kit tools outdated: each pin is locked at the newest release")
+				return 0
+			}
+			rows := [][4]string{{"pin", "locked", "allowed", "newest"}}
+			for _, b := range behind {
+				rows = append(rows, b.Row())
+			}
+			widths := [3]int{}
+			for _, row := range rows {
+				widths = [3]int{max(widths[0], len(row[0])), max(widths[1], len(row[1])), max(widths[2], len(row[2]))}
+			}
+			for _, row := range rows {
+				fmt.Fprintf(out.Stdout, "  %-*s  %-*s  %-*s  %s\n", widths[0], row[0], widths[1], row[1], widths[2], row[2], row[3])
+			}
+			return 0
+		},
+		"tools why": func(ctx context.Context, call Call, out Out) int {
+			_, r, err := opened(ctx, call, desk)
+			var pin sources.Pin
+			if err == nil {
+				pin, err = toolchain.Why(r, call.Args[0])
+			}
+			if err != nil {
+				return fail(out, err)
+			}
+			if out.JSON {
+				return Print(out, "why", map[string]string{"program": call.Args[0], "pin": pin.String()})
+			}
+			fmt.Fprintf(out.Stdout, "%s puts %s on the PATH\n", pin, call.Args[0])
+			return 0
 		},
 		"trust": func(ctx context.Context, call Call, out Out) int {
 			d, r, err := opened(ctx, call, desk)
@@ -235,9 +297,10 @@ type result struct {
 }
 
 // act plans an act on the repository the desk is in, shows the plan, and, unless --plan, asks the person to approve
-// it and applies it. Where first is true, the act takes a kit.yml of the first shape, which it writes anew.
+// it and applies it. Where first is true, the act takes a kit.yml of the first shape, which it writes anew. A plan of
+// no step asks nothing, and says so: in the lines nothing gives, where it is not nil.
 func act(ctx context.Context, call Call, out Out, desk func() (toolchain.Desk, error), first bool,
-	planned func(toolchain.Desk, toolchain.Repo) (plan.Plan, error)) int {
+	planned func(toolchain.Desk, toolchain.Repo) (plan.Plan, error), nothing func(toolchain.Desk, toolchain.Repo) ([]string, error)) int {
 	d, r, err := opened(ctx, call, desk)
 	if shape := (*sources.FirstShape)(nil); first && errors.As(err, &shape) {
 		err = nil
@@ -250,11 +313,24 @@ func act(ctx context.Context, call Call, out Out, desk func() (toolchain.Desk, e
 		return fail(out, err)
 	}
 	doc, _ := p.Doc(ctx)
-	if len(doc.Steps) == 0 && !out.JSON {
+	switch {
+	case len(doc.Steps) > 0:
+		return decide(ctx, call, out, d, p, doc)
+	case out.JSON:
+		// A plan of no step changes nothing, so there is nothing to approve.
+		return Print(out, "plan", map[string]any{"plan": doc})
+	case nothing == nil:
 		fmt.Fprintln(out.Stdout, "kit: nothing to change: kit.yml and kit.lock hold it already")
 		return 0
 	}
-	return decide(ctx, call, out, d, p, doc)
+	lines, err := nothing(d, r)
+	if err != nil {
+		return fail(out, err)
+	}
+	for _, line := range lines {
+		fmt.Fprintln(out.Stdout, line)
+	}
+	return 0
 }
 
 // decide shows a plan, and, unless --plan, asks the person to approve it with presence, and applies it.

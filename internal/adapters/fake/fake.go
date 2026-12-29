@@ -564,10 +564,10 @@ func (m *Machine) Executable() (string, error) { return m.Kit, m.Err }
 func (m *Machine) Environ() []string           { return m.Env }
 func (m *Machine) Args() []string              { return m.Argv }
 
-// Releases is a forge's releases, in memory: each file by its repository, tag, and name.
+// Releases is a forge's releases, in memory: each file by its repository, tag, and name, and the pre-releases.
 type Releases struct {
 	Files map[string]ports.Asset // by "repo tag name"
-	Tags  map[string]string      // a repository's newest tag
+	Pre   map[string]bool        // by "repo tag"
 }
 
 // Put puts a file in a release, at an address, with the digest the forge keeps of it.
@@ -591,11 +591,23 @@ func (r *Releases) Assets(_ context.Context, repo, tag string) (map[string]ports
 	return assets, nil
 }
 
-func (r *Releases) Newest(_ context.Context, repo string) (string, error) {
-	if tag, ok := r.Tags[repo]; ok {
-		return tag, nil
+// List gives each release the files are of, by its tag, in reverse order of the tags: kit sorts them itself.
+func (r *Releases) List(_ context.Context, repo string) ([]ports.Release, error) {
+	tags := map[string]bool{}
+	for key := range r.Files {
+		if rest, ok := strings.CutPrefix(key, repo+" "); ok {
+			tag, _, _ := strings.Cut(rest, " ")
+			tags[tag] = true
+		}
 	}
-	return "", fmt.Errorf("github: %s has no release", repo)
+	var list []ports.Release
+	for _, tag := range slices.Backward(slices.Sorted(maps.Keys(tags))) {
+		list = append(list, ports.Release{Tag: tag, Prerelease: r.Pre[repo+" "+tag]})
+	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("github: %s has no release", repo)
+	}
+	return list, nil
 }
 
 // Downloads is what each address holds, in memory.

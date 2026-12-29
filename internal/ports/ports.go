@@ -168,12 +168,18 @@ type Asset struct {
 	URL, Digest string
 }
 
+// Release is one release of a repository: its tag, and whether the forge marks it a pre-release.
+type Release struct {
+	Tag        string
+	Prerelease bool
+}
+
 // Releases reads a forge's releases of a repository.
 type Releases interface {
 	// Assets gives the files of the release with that tag, by their names.
 	Assets(ctx context.Context, repo, tag string) (map[string]Asset, error)
-	// Newest gives the tag of the repository's newest release.
-	Newest(ctx context.Context, repo string) (string, error)
+	// List gives every release of the repository, newest first, and no draft.
+	List(ctx context.Context, repo string) ([]Release, error)
 }
 
 // Downloads fetches what an address holds.

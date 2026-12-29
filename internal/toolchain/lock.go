@@ -127,12 +127,12 @@ func CheckLock(ctx context.Context, open map[string]sources.Source, pins []sourc
 		case l.Pin != pin.String():
 			relock(fmt.Sprintf("kit.lock holds %s, and kit.yml pins %s", l.Pin, pin), "a desk and CI would not agree on the version to run")
 			continue
-		case l.Version != pin.Version:
+		case !allows(pin, l.Version):
 			relock(fmt.Sprintf("kit.lock holds %s at %s, and kit.yml pins %s", l.Pin, l.Version, pin),
-				"the lock would fetch a version that no pin names")
+				"the lock would fetch a version that the pin does not allow")
 			continue
 		}
-		entry, err := src.Entry(ctx, pin.ID, pin.Version)
+		entry, err := src.Entry(ctx, pin.ID, l.Version)
 		if err != nil {
 			return nil, err
 		}
@@ -153,6 +153,13 @@ func CheckLock(ctx context.Context, open map[string]sources.Source, pins []sourc
 			"pin one of them"})
 	}
 	return found, nil
+}
+
+// allows says whether a pin, as kit.yml reads it, allows a version: an exact pin its own alone, and a loose one any
+// version it names, though never a pre-release.
+func allows(pin sources.Pin, version string) bool {
+	_, ok := sources.Newest(sources.Spec{Text: pin.Version}, []string{version})
+	return ok
 }
 
 // clashes says each program's name that more than one pin of a lock holds, on any platform, and each two names that

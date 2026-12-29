@@ -21,28 +21,33 @@ import (
 // forge gives releases and downloads that hold shellcheck 0.11.0, as kit's own list names its files.
 func forge(t *testing.T) (*fake.Releases, fake.Downloads) {
 	t.Helper()
+	r, d := &fake.Releases{}, fake.Downloads{}
+	release(t, r, d, "0.11.0")
+	return r, d
+}
+
+// release puts a release of shellcheck in the forge, with each platform's file, as kit's own list names it.
+func release(t *testing.T, r *fake.Releases, d fake.Downloads, version string) {
+	t.Helper()
 	list, err := sources.List()
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := list["shellcheck"]
-	r := &fake.Releases{Tags: map[string]string{e.GitHub: "v0.11.0"}}
-	d := fake.Downloads{}
 	for _, p := range sources.Platforms {
-		name := strings.ReplaceAll(e.Files[p], "{version}", "0.11.0")
+		name := strings.ReplaceAll(e.Files[p], "{version}", version)
 		var b bytes.Buffer
 		z := gzip.NewWriter(&b)
 		w := tar.NewWriter(z)
-		w.WriteHeader(&tar.Header{Name: "shellcheck-v0.11.0/shellcheck", Mode: 0o755, Size: 2})
+		w.WriteHeader(&tar.Header{Name: "shellcheck-v" + version + "/shellcheck", Mode: 0o755, Size: 2})
 		w.Write([]byte("sc"))
 		w.Close()
 		z.Close()
-		url := "https://github.com/" + e.GitHub + "/releases/download/v0.11.0/" + name
+		url := "https://github.com/" + e.GitHub + "/releases/download/v" + version + "/" + name
 		sum := sha256.Sum256(b.Bytes())
-		r.Put(e.GitHub, "v0.11.0", name, url, "sha256:"+hex.EncodeToString(sum[:]))
+		r.Put(e.GitHub, "v"+version, name, url, "sha256:"+hex.EncodeToString(sum[:]))
 		d[url] = b.Bytes()
 	}
-	return r, d
 }
 
 // kitSource is the lines of kit.yml that name kit's own list as the source kit.
@@ -230,5 +235,112 @@ func TestToolsSayWhatStandsInTheirWay(t *testing.T) {
 		if code != 1 || !strings.HasPrefix(stderr.String(), c.want) {
 			t.Errorf("%q = %d, %q; want 1 and %q", c.args, code, stderr.String(), c.want)
 		}
+	}
+}
+
+// upgradable gives a desk whose repository pins kit:shellcheck@0.11, locked at 0.11.0, with 0.11.1 and 0.12.0
+// released since.
+func upgradable(t *testing.T) toolchain.Desk {
+	t.Helper()
+	d := toolsDesk(t, &fake.Presence{})
+	if code, _, err := runTools(t, d, "tools", "add", "kit:shellcheck@0.11"); code != 0 {
+		t.Fatalf("tools add = %d, %q", code, err)
+	}
+	for _, version := range []string{"0.11.1", "0.12.0"} {
+		release(t, d.Releases.(*fake.Releases), d.Downloads.(fake.Downloads), version)
+	}
+	return d
+}
+
+func TestToolsOutdatedSaysEachPinThatIsBehind(t *testing.T) {
+	d := upgradable(t)
+	code, out, err := runTools(t, d, "tools", "outdated")
+	if code != 0 || err != "" || out != "  pin                  locked  allowed  newest\n  kit:shellcheck@0.11  0.11.0  0.11.1   0.12.0\n" {
+		t.Errorf("tools outdated = %d, %q, %q", code, out, err)
+	}
+	code, out, _ = runTools(t, d, "tools", "outdated", "shellcheck", "--json")
+	var said struct {
+		Schema   string
+		Outdated []toolchain.Behind
+	}
+	if json.Unmarshal([]byte(out), &said); code != 0 || said.Schema != "kit/outdated" || len(said.Outdated) != 1 || said.Outdated[0].Allowed != "0.11.1" {
+		t.Errorf("tools outdated --json = %d, %q", code, out)
+	}
+	if code, out, _ := runTools(t, d, "tools", "upgrade", "--bump"); code != 0 || !strings.Contains(out, "Plan  kit tools upgrade --bump, ") {
+		t.Errorf("tools upgrade --bump = %d, %q", code, out)
+	}
+	if code, out, _ := runTools(t, d, "tools", "outdated"); code != 0 || out != "kit tools outdated: each pin is locked at the newest release\n" {
+		t.Errorf("tools outdated of pins at the newest = %d, %q", code, out)
+	}
+	if code, _, err := runTools(t, d, "tools", "outdated", "lychee"); code != 1 || !strings.Contains(err, "no pin puts lychee on the PATH") {
+		t.Errorf("tools outdated of what no pin holds = %d, %q", code, err)
+	}
+}
+
+func TestToolsOutdatedSaysWhatTheSourceSays(t *testing.T) {
+	d := upgradable(t)
+	d.Releases = &fake.Releases{}
+	if code, _, err := runTools(t, d, "tools", "outdated"); code != 1 || !strings.Contains(err, "has no release") {
+		t.Errorf("tools outdated with no release = %d, %q", code, err)
+	}
+}
+
+func TestToolsUpgradeAndRemoveAndWhy(t *testing.T) {
+	d := upgradable(t)
+	if code, out, _ := runTools(t, d, "tools", "upgrade", "shellcheck"); code != 0 || !strings.Contains(out, "Plan  kit tools upgrade shellcheck, ") {
+		t.Errorf("tools upgrade = %d, %q", code, out)
+	}
+	if yml, _ := d.Files.Read("/r/kit.lock"); !strings.Contains(string(yml), `"version": "0.11.1"`) {
+		t.Errorf("after tools upgrade, kit.lock is %s", yml)
+	}
+	code, out, err := runTools(t, d, "tools", "why", "shellcheck")
+	if code != 0 || out != "kit:shellcheck@0.11 puts shellcheck on the PATH\n" {
+		t.Errorf("tools why = %d, %q, %q", code, out, err)
+	}
+	if code, out, _ := runTools(t, d, "tools", "why", "shellcheck", "--json"); code != 0 || !strings.Contains(out, `"pin": "kit:shellcheck@0.11"`) {
+		t.Errorf("tools why --json = %d, %q", code, out)
+	}
+	if code, _, err := runTools(t, d, "tools", "why", "lychee"); code != 1 || err != "kit: no pin puts lychee on the PATH: kit tools lists the pins\n" {
+		t.Errorf("tools why of what no pin holds = %d, %q", code, err)
+	}
+	if code, out, _ := runTools(t, d, "tools", "remove", "kit:shellcheck"); code != 0 || !strings.Contains(out, "Plan  kit tools remove kit:shellcheck, ") {
+		t.Errorf("tools remove = %d, %q", code, out)
+	}
+	if yml, _ := d.Files.Read("/r/kit.yml"); string(yml) != kitSource+"tools: []\n" {
+		t.Errorf("after tools remove, kit.yml is %q", yml)
+	}
+}
+
+func TestToolsUpgradeSaysWhyNothingMoves(t *testing.T) {
+	d := upgradable(t)
+	runTools(t, d, "tools", "upgrade")
+	code, out, _ := runTools(t, d, "tools", "upgrade")
+	if code != 0 || out != "kit: nothing to change: each pin is locked at the newest version it allows\n"+
+		"  kit:shellcheck@0.11 is at 0.11.1, the newest it allows; 0.12.0 is out: kit tools upgrade --bump kit:shellcheck moves the pin\n" {
+		t.Errorf("tools upgrade with nothing to move = %d, %q", code, out)
+	}
+	presence := d.Presence.(*fake.Presence)
+	asked := len(presence.Asked)
+	code, out, _ = runTools(t, d, "tools", "upgrade", "--json")
+	var said struct{ Schema string }
+	if json.Unmarshal([]byte(out), &said); code != 0 || said.Schema != "kit/plan" || len(presence.Asked) != asked {
+		t.Errorf("tools upgrade --json with nothing to move = %d, %q, and asked for presence %d times; want none",
+			code, out, len(presence.Asked)-asked)
+	}
+	if code, _, err := runTools(t, d, "tools", "upgrade", "lychee"); code != 1 || !strings.Contains(err, "no pin puts lychee") {
+		t.Errorf("tools upgrade of what no pin holds = %d, %q", code, err)
+	}
+	if code, out, _ := runTools(t, d, "tools", "upgrade", "--bump", "--plan"); code != 0 || !strings.Contains(out, "pins kit:shellcheck@0.12") {
+		t.Errorf("tools upgrade --bump --plan = %d, %q", code, out)
+	}
+}
+
+func TestToolsUpgradeSaysWhatTheSourceSaysOfAnExactPin(t *testing.T) {
+	// An exact pin locked already asks the source nothing to upgrade; to say why nothing moves, kit asks it.
+	d := toolsDesk(t, &fake.Presence{})
+	runTools(t, d, "tools", "add", "kit:shellcheck@0.11.0")
+	d.Releases = &fake.Releases{}
+	if code, _, err := runTools(t, d, "tools", "upgrade"); code != 1 || !strings.Contains(err, "has no release") {
+		t.Errorf("tools upgrade with the source away = %d, %q", code, err)
 	}
 }

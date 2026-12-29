@@ -146,6 +146,10 @@ lychee's entry also names the `.sha256` file that lychee publishes beside each a
 
 ### Making the lock
 
+> Since #65, a pin's version may be loose (`1.7`, `latest`): the lock holds the version kit chose, which `kit tools
+> lock` keeps while the pin allows it, and `kit tools upgrade` moves. `kit tools remove`, `outdated`, and `why` join
+> the commands below. #65's body holds that design.
+
 - `kit tools add <name>[@<version>]` writes the tool into `kit.yml` and its entry into `kit.lock`. With no version it
   takes the tool's newest release. A new version of a tool already pinned is the same command.
 - `kit tools lock` makes `kit.lock` again from `kit.yml`.
