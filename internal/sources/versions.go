@@ -26,10 +26,10 @@ func ParseSpec(text string) (Spec, error) {
 	return Spec{text}, nil
 }
 
-// Allows says whether the spec allows a version: latest allows every version, and a prefix allows itself and every
-// version that starts with it and a dot, so 1.7 allows 1.7.12 and never 1.70.0.
+// Allows says whether the spec allows a version: latest allows every version, an exact version itself alone, and a
+// prefix itself and every version that starts with it and a dot, so 1.7 allows 1.7.12 and never 1.70.0.
 func (s Spec) Allows(version string) bool {
-	return s.Text == "latest" || version == s.Text || strings.HasPrefix(version, s.Text+".")
+	return s.Text == "latest" || version == s.Text || (!s.Exact() && strings.HasPrefix(version, s.Text+"."))
 }
 
 // Exact says whether the spec names one version: three parts or more, or a part that is not a number alone, as a

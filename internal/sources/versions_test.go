@@ -29,6 +29,8 @@ func TestSpecAllowsAPrefixAndNotALongerNumber(t *testing.T) {
 		{"latest", "0.0.1", true},
 		{"1.7.12", "1.7.12", true},
 		{"1.7.12", "1.7.120", false},
+		{"1.7.12", "1.7.12.1", false},
+		{"2.0.0-rc.1", "2.0.0-rc.1.1", false},
 	} {
 		if got := spec(t, c.spec).Allows(c.version); got != c.allows {
 			t.Errorf("%s allows %s = %v; want %v", c.spec, c.version, got, c.allows)
